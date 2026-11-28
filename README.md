@@ -69,4 +69,4 @@ Electron, React, TypeScript, Tailwind, SQLite (better-sqlite3), Octokit, worker 
 
 ---
 
-Built by [Jaineel Khatri](https://jaineel.dev) in Brisbane, Australia.
+Built by [Jaineel Khatri](https://jaineel.dev)
