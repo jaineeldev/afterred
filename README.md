@@ -29,6 +29,18 @@ AfterRed runs **after** GitHub Actions, on your own computer. It doesn't run you
 - **Remembers failures.** It fingerprints each failure so it can tell you whether it's new, has been seen before, or is possibly intermittent, with links to the earlier runs.
 - **Keeps the evidence.** Logs you've looked at are stored locally, so they're still there after GitHub deletes them.
 
+## What it will look like
+
+![AfterRed run workspace: recent runs on the left, a job timeline and the failing log in the middle, and findings about what changed on the right](assets/afterred-mockup-main.png)
+
+**Run workspace.** A failed run compared with the last one that passed: which job failed and how much slower it was, the error lines in the log, and findings about what changed, each labelled by how sure it is.
+
+![AfterRed runs list: failed runs first, each tagged New failure, Seen before, Possibly intermittent or Previously resolved](assets/afterred-mockup-runs.png)
+
+**Runs list.** Failed runs first, each tagged from your local failure history.
+
+*These are concept mockups with sample data. Nothing is built yet.*
+
 ## Principles
 
 - **Local-first.** Your data stays on your machine. No account, no server, no telemetry.
