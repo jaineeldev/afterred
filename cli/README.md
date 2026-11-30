@@ -4,29 +4,38 @@ Which of your GitHub Actions failures keep coming back?
 
 `afterred-check` reads a repo's recent failed CI runs, finds the error in each failed job's log, and groups the failures that are the same problem happening again. So you can tell the flaky test that's failed on ten commits from the failure your change just caused.
 
+It isn't on npm yet, so for now you run it from this repo:
+
+```sh
+git clone https://github.com/jaineeldev/afterred
+cd afterred/cli
+node src/cli.ts vitejs/vite
 ```
-npx afterred-check vitejs/vite
-```
+
+Here's what it printed for Vite on 30 November 2026:
 
 ```
 AfterRed check · vitejs/vite (all branches)
-Read 26 failed runs and 44 failed jobs, 3 Nov to 30 Nov.
+Read 30 failed runs and 47 failed jobs, 28 Nov to 30 Nov.
 
-18 of 26 failed runs (69%) failed with an error that also happened on another commit.
+17 of 30 failed runs (57%) failed with an error that also happened on another commit.
 
 KEEPS COMING BACK
-  1  FAIL serve-bundled playground/hmr/__tests__/hmr.spec.ts > acceptExports > …
+  1  FAIL serve-bundled playground/hmr/__tests__/hmr.spec.ts > acceptExports > indiscriminate impor…
      Error: Timeout waiting for browser logs. Waiting for: /hot updated/
-     possibly flaky · 10 commits · 10 runs · passed on re-run 1× · last 2 hours ago · first 27 days ago
+     seen before · 7 commits · 7 runs · last 26 minutes ago · first 3 days ago
      in "pnpm run test-serve-bundled" · Build&Test: node-26, windows-latest
-     https://github.com/vitejs/vite/actions/runs/…
+     https://github.com/vitejs/vite/actions/runs/46401037402/job/141789340723
 ```
+
+The same Windows test timed out on 7 different commits in 3 days. If you'd just pushed one of them, that's not your change.
 
 It's the first piece of [AfterRed](https://github.com/jaineeldev/afterred), a free, open-source desktop app for GitHub Actions failures that's in the works.
 
 ## What you need
 
-- **Node.js 20 or newer.**
+- **Node.js 22.18 or newer.** Check with `node -v`.
+- **Git**, to download the repo.
 - **A GitHub token.** GitHub only shares CI logs with signed-in users, even for public repos. If you use the [GitHub CLI](https://cli.github.com) and are logged in, that's used automatically. Otherwise make a [fine-grained token](https://github.com/settings/personal-access-tokens/new):
   - For **public repos**, choose *Public repositories (read-only)* and add no permissions.
   - For **your own private repos**, choose the repos and give *Actions: read-only*.
@@ -40,6 +49,8 @@ It's the first piece of [AfterRed](https://github.com/jaineeldev/afterred), a fr
   ```sh
   export GITHUB_TOKEN="your-token"     # macOS and Linux
   ```
+
+There's nothing to install. It uses only what comes with Node.
 
 ## Options
 
@@ -71,13 +82,15 @@ Everything runs on your computer. Logs go straight from GitHub to you and nowher
 cd cli
 npm install
 npm test                     # unit tests
-npm run dev -- vitejs/vite   # run from source (Node 22.18+)
-npm run build                # compile to dist/
+npm run dev -- vitejs/vite   # same as node src/cli.ts vitejs/vite
+npm run build                # compile to dist/, for publishing
 ```
 
 `dev/preview.ts` prints a report from logs the [fingerprint spike](../spike/fingerprint) already downloaded, with no token needed.
 
-### Releasing
+### Publishing to npm (not done yet)
+
+Once it's on npm, anyone can run it with `npx afterred-check owner/repo` and Node 20 or newer, without cloning.
 
 1. Bump the version in `package.json` and `src/version.ts`.
 2. `npm publish` runs the tests and the build first.

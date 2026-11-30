@@ -12,7 +12,7 @@ const HELP = `afterred-check ${VERSION}
 Which of a repo's GitHub Actions failures keep coming back?
 
 Usage
-  npx afterred-check <owner/repo> [options]
+  node src/cli.ts <owner/repo> [options]
 
 Options
   --runs <n>       How many recent failed runs to read (default 50, max 200)
@@ -30,8 +30,8 @@ A fine-grained token with "Public repositories (read-only)" access is enough
 for public repos, and it can't change anything.
 
 Examples
-  npx afterred-check vitejs/vite
-  npx afterred-check my-org/api --branch main --runs 50
+  node src/cli.ts vitejs/vite
+  node src/cli.ts my-org/api --branch main --runs 100
 `;
 
 function fail(message: string, code = 1): never {
