@@ -5,10 +5,11 @@
   </picture>
 </p>
 
-<p align="center"><strong>See what changed since your CI last passed.</strong></p>
+<p align="center"><strong>Your CI failed. Was it your change, or the flaky test again?</strong></p>
 
 <p align="center">
-  A free, open-source desktop app for GitHub Actions failures.<br>
+  AfterRed is a free, open-source desktop app that will tell you.<br>
+  Think Sentry, but for GitHub Actions failures.<br>
   <em>Status: planning. There's no code to run yet. Public alpha is targeted for June 2027.</em>
 </p>
 
@@ -20,9 +21,11 @@ A GitHub Actions run goes red. You open an 18,000-line log, scroll for the error
 
 GitHub shows you one run at a time. It doesn't tell you whether you've seen this failure before, and it deletes logs after its retention period (90 days by default), so the history you'd need is often gone.
 
+For errors in a live app, tools like Sentry solved this years ago: they group identical errors and tell you which are new and which keep coming back. CI failures rarely get the same treatment, especially in free tools.
+
 ## What AfterRed will do
 
-AfterRed runs **after** GitHub Actions, on your own computer. It doesn't run your tests or replace pull requests. It explains the result.
+AfterRed runs **after** GitHub Actions, on your own computer. It doesn't run your tests or replace pull requests. It answers one question when a run goes red: **was it your change, or something that was already broken?**
 
 - **Compares with the last run that passed.** It picks the right baseline (same workflow, branch and event), explains why it chose it, and lets you change it.
 - **Shows what changed.** Commits, lockfile and dependency versions, job durations and the runner image, each labelled by how sure it is: *Confirmed*, *Possible factor*, *Historical pattern* or *Unknown*.

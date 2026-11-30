@@ -1,0 +1,12 @@
+{
+  "name": "afterred-fingerprint-spike",
+  "private": true,
+  "type": "module",
+  "description": "Throwaway prototype: does failure fingerprinting work on real GitHub Actions logs?",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "collect": "node collect.ts",
+    "analyse": "node analyse.ts",
+    "test": "node --test lib.test.ts"
+  }
+}

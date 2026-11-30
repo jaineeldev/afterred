@@ -1,0 +1,138 @@
+// The parts of the fingerprinting idea worth testing: pull the error out of a GitHub Actions log,
+// strip what changes between runs, and hash what's left so the same failure gets the same fingerprint.
+
+import { createHash } from "node:crypto";
+
+export type Extracted = {
+  /** The step that failed, from its "Run …" header, when the log shows one. */
+  step: string | null;
+  /** Up to three lines that describe the failure, as they appear in the log. */
+  lines: string[];
+  /** Where the lines came from: GitHub's own error annotations, error-looking lines, or the last lines of the step. */
+  source: "annotation" | "pattern" | "tail" | "none";
+};
+
+const TIMESTAMP = /^﻿?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?/;
+// eslint-disable-next-line no-control-regex
+const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
+
+// Errors that only say "something failed", which every failure shares.
+const GENERIC =
+  /^(?:Process completed with exit code \d+\.?|The operation was canceled\.?|The job was cancelled.*|The runner has received a shutdown signal.*|The job running on runner .* has exceeded the maximum execution time.*)$/i;
+
+const ERROR_PATTERNS: RegExp[] = [
+  /\bError:/,
+  /\berror(?:\[[A-Z]+\d+\])?:/i,
+  /\bFAIL(?:ED|URE)?\b/,
+  /[✕✖×]\s/,
+  /AssertionError/,
+  /\bpanic:/,
+  /Traceback \(most recent call last\)/,
+  /npm ERR!/,
+  /\bERR_[A-Z_]{3,}/,
+  /\bException\b/,
+  /\btimed? ?out\b/i,
+  /Segmentation fault/,
+];
+
+const MAX_LINES = 3;
+
+/** Log lines without GitHub's timestamps or terminal colours. */
+export function cleanLines(raw: string): string[] {
+  return raw.split(/\r?\n/).map((line) => line.replace(TIMESTAMP, "").replace(ANSI, "").trimEnd());
+}
+
+const looksLikeError = (line: string) => ERROR_PATTERNS.some((p) => p.test(line));
+
+/** Finds the step that failed and the lines that best describe why. */
+export function extract(raw: string): Extracted {
+  const lines = cleanLines(raw);
+  const stepAt: (string | null)[] = [];
+  const stepStart: number[] = [];
+  const inHeader: boolean[] = [];
+  let step: string | null = null;
+  let start = 0;
+  let header = false;
+
+  lines.forEach((line, i) => {
+    if (line.startsWith("##[group]")) {
+      header = true;
+      if (line.startsWith("##[group]Run ")) {
+        step = line.slice("##[group]Run ".length).trim().slice(0, 100);
+        start = i;
+      }
+    } else if (line.startsWith("##[endgroup]")) {
+      header = false;
+    }
+    stepAt[i] = step;
+    stepStart[i] = start;
+    inHeader[i] = header;
+  });
+
+  const annotations = lines
+    .map((line, i) => ({ i, text: line.startsWith("##[error]") ? line.slice("##[error]".length).trim() : "" }))
+    .filter((a) => a.text);
+
+  // 1. GitHub's own error annotations, when they say more than "exit code 1".
+  const specific = annotations.filter((a) => !GENERIC.test(a.text));
+  if (specific.length) {
+    return { step: stepAt[specific[0].i], lines: unique(specific.map((a) => a.text)).slice(0, MAX_LINES), source: "annotation" };
+  }
+
+  // 2. Error-looking lines inside the step that failed (the one that ends in "Process completed with exit code").
+  const failedAt = annotations.length ? annotations[0].i : lines.length - 1;
+  const from = annotations.length ? stepStart[failedAt] : 0;
+  const body = (i: number) => !inHeader[i] && !lines[i].startsWith("##[") && lines[i].trim() !== "";
+  const matches: string[] = [];
+  for (let i = from; i < failedAt && matches.length < MAX_LINES; i++) {
+    if (body(i) && looksLikeError(lines[i])) matches.push(lines[i].trim());
+  }
+  if (matches.length) return { step: stepAt[failedAt], lines: unique(matches), source: "pattern" };
+
+  // 3. The last few lines the step printed before it failed.
+  const tail: string[] = [];
+  for (let i = failedAt - 1; i >= from && tail.length < MAX_LINES; i--) {
+    if (body(i)) tail.unshift(lines[i].trim());
+  }
+  if (tail.length) return { step: stepAt[failedAt], lines: tail, source: "tail" };
+
+  return { step: stepAt[failedAt] ?? null, lines: [], source: "none" };
+}
+
+/** Replaces the parts of a line that change from run to run, so the same failure reads the same. */
+export function normalise(line: string): string {
+  return line
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "<uuid>")
+    .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?/g, "<time>")
+    .replace(/\b\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\b/g, "<time>")
+    .replace(/(?:\/home\/runner\/work|\/Users\/runner\/work|[A-Z]:\\a)[\\/][^\\/\s]+[\\/][^\\/\s]+/g, "<workspace>")
+    .replace(/(?:\/tmp|\/private\/var\/folders|\/var\/folders|[A-Z]:\\Users\\[^\\\s]+\\AppData\\Local\\Temp)[^\s:'"`)]*/gi, "<tmp>")
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g, "<ip>")
+    .replace(/\b[0-9a-f]{7,64}\b/gi, (m) => (/\d/.test(m) && /[a-f]/i.test(m) ? "<hash>" : m))
+    .replace(/\d+(?:\.\d+)?\s?(?:ms|s|sec|secs|seconds|m|min|minutes)\b/g, "<dur>")
+    .replace(/:\d+(?::\d+)?\b/g, ":<n>")
+    .replace(/\b\d+(?:\.\d+)?\b/g, "<n>")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** A short, stable ID for a failure: the failed step and its error lines, normalised, then hashed. */
+export function fingerprint(e: Extracted): string {
+  const parts = [normalise(e.step ?? ""), ...e.lines.map(normalise)];
+  return createHash("sha1").update(parts.join("\n")).digest("hex").slice(0, 12);
+}
+
+/** Word overlap between two normalised failures, from 0 (nothing shared) to 1 (identical). */
+export function similarity(a: Extracted, b: Extracted): number {
+  const words = (e: Extracted) => new Set(e.lines.map(normalise).join(" ").split(" ").filter(Boolean));
+  const x = words(a);
+  const y = words(b);
+  if (!x.size && !y.size) return 1;
+  let shared = 0;
+  for (const w of x) if (y.has(w)) shared++;
+  return shared / (x.size + y.size - shared);
+}
+
+function unique(items: string[]): string[] {
+  return [...new Set(items)];
+}
