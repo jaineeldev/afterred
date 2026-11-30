@@ -80,16 +80,30 @@ const HEADERS = {
 };
 
 let requests = 0;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** fetch, retrying GitHub's occasional 5xx hiccups and network drops a few times before giving up. */
+async function get(url: string): Promise<Response> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await fetch(url, { headers: HEADERS });
+      requests++;
+      if (res.status < 500 || attempt === 4) return res;
+    } catch (err) {
+      if (attempt === 4) throw err;
+    }
+    await sleep(2000 * attempt);
+  }
+}
 
 async function api<T>(path: string): Promise<T> {
   for (;;) {
-    const res = await fetch(`https://api.github.com${path}`, { headers: HEADERS });
-    requests++;
+    const res = await get(`https://api.github.com${path}`);
     if ((res.status === 403 || res.status === 429) && res.headers.get("x-ratelimit-remaining") === "0") {
       const reset = Number(res.headers.get("x-ratelimit-reset")) * 1000;
       const wait = Math.max(reset - Date.now(), 0) + 2000;
       console.log(`  Rate limit reached. Waiting ${Math.ceil(wait / 60000)} min…`);
-      await new Promise((r) => setTimeout(r, wait));
+      await sleep(wait);
       continue;
     }
     if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${path}`);
@@ -99,12 +113,11 @@ async function api<T>(path: string): Promise<T> {
 
 /** A job's log, or null if GitHub no longer has it (logs expire) or it's too big to be worth it. */
 async function downloadLog(repo: string, jobId: number): Promise<string | null> {
-  const file = join(repo.replace("/", "__"), `${jobId}.txt`);
+  const file = `${repo.replace("/", "__")}/${jobId}.txt`;
   const path = join(CACHE, file);
   if (existsSync(path)) return file;
   // fetch follows GitHub's redirect to the log file and drops the token on the way, as it should.
-  const res = await fetch(`https://api.github.com/repos/${repo}/actions/jobs/${jobId}/logs`, { headers: HEADERS });
-  requests++;
+  const res = await get(`https://api.github.com/repos/${repo}/actions/jobs/${jobId}/logs`);
   if (!res.ok) return null;
   const text = await res.text();
   if (text.length > MAX_LOG_BYTES) return null;
@@ -125,12 +138,18 @@ function saveJobs(jobs: Map<number, Job>) {
 }
 
 async function collectRun(repo: string, run: Run, attempt: number, passedOnRerun: boolean, jobs: Map<number, Job>) {
-  const path =
+  // Runs with huge test matrices can time out when asked for 100 jobs at once, so ask in smaller pages.
+  const base =
     attempt === run.run_attempt
-      ? `/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`
-      : `/repos/${repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100`;
-  const { jobs: list } = await api<{ jobs: ApiJob[] }>(path);
-  const failed = list.filter((j) => j.conclusion === "failure").slice(0, JOBS_PER_RUN);
+      ? `/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=30`
+      : `/repos/${repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=30`;
+  const failed: ApiJob[] = [];
+  for (let page = 1; page <= 10 && failed.length < JOBS_PER_RUN; page++) {
+    const { jobs: list } = await api<{ jobs: ApiJob[] }>(`${base}&page=${page}`);
+    failed.push(...list.filter((j) => j.conclusion === "failure"));
+    if (list.length < 30) break;
+  }
+  failed.splice(JOBS_PER_RUN);
   for (const job of failed) {
     if (jobs.get(job.id)?.log) continue;
     const log = await downloadLog(repo, job.id);
@@ -162,12 +181,24 @@ async function main() {
       // A run that's now green but needed more than one attempt failed first, with no code change in between.
       const reruns = recent.workflow_runs.filter((r) => r.conclusion === "success" && r.run_attempt > 1).slice(0, RERUNS);
 
-      for (const run of failed.workflow_runs) await collectRun(repo, run, run.run_attempt, false, jobs);
-      for (const run of reruns) await collectRun(repo, run, run.run_attempt - 1, true, jobs);
+      // One bad run shouldn't cost the whole repo, so each run is tried on its own.
+      let skipped = 0;
+      const tryRun = async (run: Run, attempt: number, passedOnRerun: boolean) => {
+        try {
+          await collectRun(repo, run, attempt, passedOnRerun, jobs);
+        } catch (err) {
+          skipped++;
+          console.log(`  Skipped run ${run.id}: ${(err as Error).message}`);
+        }
+        saveJobs(jobs);
+      };
+      for (const run of failed.workflow_runs) await tryRun(run, run.run_attempt, false);
+      for (const run of reruns) await tryRun(run, run.run_attempt - 1, true);
 
       const mine = [...jobs.values()].filter((j) => j.repo === repo);
       console.log(
-        `  ${failed.workflow_runs.length} failed runs, ${reruns.length} passed on re-run · ${mine.filter((j) => j.log).length} logs cached`,
+        `  ${failed.workflow_runs.length} failed runs, ${reruns.length} passed on re-run · ${mine.filter((j) => j.log).length} logs cached` +
+          (skipped ? ` · ${skipped} skipped` : ""),
       );
     } catch (err) {
       console.log(`  Skipped: ${(err as Error).message}`);

@@ -95,3 +95,27 @@ test("with no error-looking lines, it falls back to the last lines of the step",
   assert.equal(e.source, "tail");
   assert.deepEqual(e.lines, ["bundle is 412 kB", "limit is 400 kB"]);
 });
+
+test("progress lines and Rust paths aren't mistaken for errors", () => {
+  const e = extract(
+    log(`
+      ##[group]Run cargo nextest run
+      cargo nextest run
+      ##[endgroup]
+      Compiling wait-timeout v0.2.1
+      SKIP [         ] uv-build-frontend error::test::missing_distutils
+      --- stderr ---
+      FAIL [   3.201s] uv::lock lock_requires_python
+      thread 'lock_requires_python' panicked at crates/uv/tests/lock.rs:812:5
+      ##[error]Process completed with exit code 100.
+    `),
+  );
+  assert.deepEqual(e.lines, ["FAIL [   3.201s] uv::lock lock_requires_python"]);
+});
+
+test("Windows paths, cross styles and bracketed timings read the same", () => {
+  assert.equal(normalise("up to date with <ROOT>\\packages\\astro\\package.json"), normalise("up to date with <ROOT>/packages/astro/package.json"));
+  assert.equal(normalise("✕ reuses the cache"), normalise("× reuses the cache"));
+  assert.equal(normalise("FAIL test/a.test.ts (52.404 s)"), normalise("FAIL test/a.test.ts"));
+  assert.equal(normalise("D:\\a\\vite\\vite\\packages\\vite\\src\\x.ts"), "<workspace>/packages/vite/src/x.ts");
+});

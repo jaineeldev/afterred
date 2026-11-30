@@ -22,7 +22,7 @@ const GENERIC =
 
 const ERROR_PATTERNS: RegExp[] = [
   /\bError:/,
-  /\berror(?:\[[A-Z]+\d+\])?:/i,
+  /\berror(?:\[[A-Z]+\d+\])?:(?!:)/i, // not Rust paths like error::test
   /\bFAIL(?:ED|URE)?\b/,
   /[✕✖×]\s/,
   /AssertionError/,
@@ -31,8 +31,16 @@ const ERROR_PATTERNS: RegExp[] = [
   /npm ERR!/,
   /\bERR_[A-Z_]{3,}/,
   /\bException\b/,
-  /\btimed? ?out\b/i,
+  /(?<![\w-])timed? ?out(?![\w-])/i, // not package names like wait-timeout
   /Segmentation fault/,
+];
+
+// Lines that can look like errors but are just progress: build tools listing packages, test runners
+// listing skipped or passing tests, and section dividers.
+const NOISE: RegExp[] = [
+  /^(?:Compiling|Downloaded|Downloading|Checking|Fresh|Installed|Installing|Resolved|Prepared|Building|Updating|Locking|Adding)\s/,
+  /^(?:SKIP|PASS|START|SLOW|RETRY)\b/,
+  /^-{2,}\s*\w+\s*-{2,}$/,
 ];
 
 const MAX_LINES = 3;
@@ -42,7 +50,10 @@ export function cleanLines(raw: string): string[] {
   return raw.split(/\r?\n/).map((line) => line.replace(TIMESTAMP, "").replace(ANSI, "").trimEnd());
 }
 
-const looksLikeError = (line: string) => ERROR_PATTERNS.some((p) => p.test(line));
+const looksLikeError = (line: string) => {
+  const t = line.trim();
+  return !NOISE.some((p) => p.test(t)) && ERROR_PATTERNS.some((p) => p.test(t));
+};
 
 /** Finds the step that failed and the lines that best describe why. */
 export function extract(raw: string): Extracted {
@@ -102,14 +113,17 @@ export function extract(raw: string): Extracted {
 /** Replaces the parts of a line that change from run to run, so the same failure reads the same. */
 export function normalise(line: string): string {
   return line
+    .replace(/\\/g, "/") // Windows paths read the same as everyone else's
+    .replace(/[✕✖×]/g, "×") // test runners draw the same cross differently
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, "<uuid>")
     .replace(/\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?/g, "<time>")
     .replace(/\b\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\b/g, "<time>")
-    .replace(/(?:\/home\/runner\/work|\/Users\/runner\/work|[A-Z]:\\a)[\\/][^\\/\s]+[\\/][^\\/\s]+/g, "<workspace>")
-    .replace(/(?:\/tmp|\/private\/var\/folders|\/var\/folders|[A-Z]:\\Users\\[^\\\s]+\\AppData\\Local\\Temp)[^\s:'"`)]*/gi, "<tmp>")
+    .replace(/(?:\/home\/runner\/work|\/Users\/runner\/work|[A-Z]:\/a)\/[^/\s]+\/[^/\s]+/g, "<workspace>")
+    .replace(/(?:\/tmp|\/private\/var\/folders|\/var\/folders|[A-Z]:\/Users\/[^/\s]+\/AppData\/Local\/Temp)[^\s:'"`)]*/gi, "<tmp>")
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g, "<ip>")
     .replace(/\b[0-9a-f]{7,64}\b/gi, (m) => (/\d/.test(m) && /[a-f]/i.test(m) ? "<hash>" : m))
     .replace(/\d+(?:\.\d+)?\s?(?:ms|s|sec|secs|seconds|m|min|minutes)\b/g, "<dur>")
+    .replace(/\s*\(<dur>\)/g, "") // a timing in brackets comes and goes, so drop it
     .replace(/:\d+(?::\d+)?\b/g, ":<n>")
     .replace(/\b\d+(?:\.\d+)?\b/g, "<n>")
     .replace(/\s+/g, " ")

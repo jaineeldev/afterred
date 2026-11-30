@@ -23,13 +23,17 @@ type Failure = Job & { extracted: Extracted; fp: string };
 
 const jobs = (JSON.parse(readFileSync(META, "utf8")) as Job[]).filter((j) => j.log);
 const failures: Failure[] = jobs.map((job) => {
-  const extracted = extract(readFileSync(join(CACHE, job.log!), "utf8"));
+  const extracted = extract(readFileSync(join(CACHE, ...job.log!.split(/[\\/]/)), "utf8"));
   return { ...job, extracted, fp: fingerprint(extracted) };
 });
 
+// Jobs with no error of their own, like a summary job that fails because another job did. Matching
+// them would only say "both printed nothing", so they're counted but left out of the groups.
+const silent = failures.filter((f) => !f.extracted.lines.length);
+
 // Groups of the same fingerprint within a repo (a failure only repeats inside its own project).
 const groups = new Map<string, Failure[]>();
-for (const f of failures) {
+for (const f of failures.filter((x) => x.extracted.lines.length)) {
   const key = `${f.repo} ${f.fp}`;
   groups.set(key, [...(groups.get(key) ?? []), f]);
 }
@@ -61,27 +65,37 @@ const inRepeats = repeating.reduce((n, g) => n + g.length, 0);
 const acrossCommits = repeating.filter((g) => commits(g) > 1);
 const rerun = failures.filter((f) => f.passedOnRerun);
 const rerunMatched = rerun.filter((f) => (groups.get(`${f.repo} ${f.fp}`)?.length ?? 0) > 1);
-const extractedOk = failures.filter((f) => f.extracted.source !== "none");
+const extractedOk = failures.filter((f) => f.extracted.lines.length);
+
+// Per run rather than per job, so a matrix of 10 jobs failing the same way counts once.
+const runKey = (f: Failure) => `${f.repo} ${f.runId}`;
+const runs = new Map<string, Failure[]>();
+for (const f of extractedOk) runs.set(runKey(f), [...(runs.get(runKey(f)) ?? []), f]);
+const seenElsewhere = (f: Failure) => commits(groups.get(`${f.repo} ${f.fp}`) ?? []) > 1;
+const runsSeenBefore = [...runs.values()].filter((fs) => fs.some(seenElsewhere));
 
 out.push(`## Summary`, ``);
 out.push(`| | |`, `|---|---|`);
 out.push(`| Failed jobs analysed | ${failures.length} |`);
 out.push(`| Error found in the log | ${extractedOk.length} (${pct(extractedOk.length, failures.length)}) |`);
+out.push(`| No error of its own (left out of matching) | ${silent.length} |`);
+out.push(`| **Failed runs whose failure also happened on another commit** | **${runsSeenBefore.length} of ${runs.size} (${pct(runsSeenBefore.length, runs.size)})** |`);
 out.push(`| Distinct fingerprints | ${groups.size} |`);
-out.push(`| Jobs whose failure happened more than once | ${inRepeats} (${pct(inRepeats, failures.length)}) |`);
+out.push(`| Jobs whose failure happened more than once | ${inRepeats} (${pct(inRepeats, extractedOk.length)}) |`);
 out.push(`| Repeating failures seen on more than one commit | ${acrossCommits.length} of ${repeating.length} |`);
 out.push(`| Failed, then passed on re-run (no code change) | ${rerun.length} |`);
 out.push(`| …of those, matched to another failure | ${rerunMatched.length} (${pct(rerunMatched.length, rerun.length)}) |`);
 out.push(`| Group pairs a looser match would join | ${nearMisses.length} |`, ``);
 
 out.push(`## By repo`, ``);
-out.push(`| Repo | Failed jobs | Fingerprints | Repeating | Annotation / pattern / tail / none |`, `|---|---|---|---|---|`);
+out.push(`| Repo | Failed jobs | Fingerprints | Runs seen on another commit | Annotation / pattern / tail / none |`, `|---|---|---|---|---|`);
 for (const repo of repos) {
   const fs = failures.filter((f) => f.repo === repo);
   const gs = sorted.filter((g) => g[0].repo === repo);
-  const rep = gs.filter((g) => g.length > 1).reduce((n, g) => n + g.length, 0);
+  const rs = [...runs.values()].filter((r) => r[0].repo === repo);
+  const rep = rs.filter((r) => r.some(seenElsewhere)).length;
   const by = (s: string) => fs.filter((f) => f.extracted.source === s).length;
-  out.push(`| ${repo} | ${fs.length} | ${gs.length} | ${rep} (${pct(rep, fs.length)}) | ${by("annotation")} / ${by("pattern")} / ${by("tail")} / ${by("none")} |`);
+  out.push(`| ${repo} | ${fs.length} | ${gs.length} | ${rep} of ${rs.length} (${pct(rep, rs.length)}) | ${by("annotation")} / ${by("pattern")} / ${by("tail")} / ${by("none")} |`);
 }
 out.push(``);
 
@@ -127,5 +141,5 @@ writeFileSync(
     2,
   ),
 );
-console.log(`${failures.length} failed jobs, ${groups.size} fingerprints, ${pct(inRepeats, failures.length)} repeating.`);
+console.log(`${failures.length} failed jobs, ${groups.size} fingerprints. ${runsSeenBefore.length} of ${runs.size} failed runs (${pct(runsSeenBefore.length, runs.size)}) had a failure also seen on another commit.`);
 console.log(`Report: spike/fingerprint/out/report.md`);
