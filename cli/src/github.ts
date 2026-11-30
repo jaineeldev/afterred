@@ -1,0 +1,118 @@
+// A small GitHub REST client: just the Actions calls afterred-check needs, with retries for GitHub's
+// occasional hiccups and a pause when the rate limit runs out.
+
+export type Run = {
+  id: number;
+  name: string;
+  event: string;
+  head_branch: string;
+  head_sha: string;
+  run_attempt: number;
+  conclusion: string | null;
+  created_at: string;
+  html_url: string;
+};
+
+export type ApiJob = {
+  id: number;
+  name: string;
+  conclusion: string | null;
+  html_url: string;
+};
+
+export class GitHubError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export class GitHub {
+  requests = 0;
+  private readonly headers: Record<string, string>;
+  private readonly onWait: (minutes: number) => void;
+
+  constructor(token: string, onWait: (minutes: number) => void = () => {}) {
+    this.onWait = onWait;
+    this.headers = {
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${token}`,
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "afterred-check",
+    };
+  }
+
+  /** fetch, retrying 5xx responses and dropped connections a few times, and waiting out the rate limit. */
+  private async get(url: string): Promise<Response> {
+    for (let attempt = 1; ; attempt++) {
+      let res: Response | null = null;
+      try {
+        res = await fetch(url, { headers: this.headers });
+        this.requests++;
+      } catch (err) {
+        if (attempt >= 4) throw err;
+      }
+      if (res) {
+        if ((res.status === 403 || res.status === 429) && res.headers.get("x-ratelimit-remaining") === "0") {
+          const reset = Number(res.headers.get("x-ratelimit-reset")) * 1000;
+          const wait = Math.max(reset - Date.now(), 0) + 2000;
+          this.onWait(Math.ceil(wait / 60000));
+          await sleep(wait);
+          attempt = 0;
+          continue;
+        }
+        if (res.status < 500 || attempt >= 4) return res;
+      }
+      await sleep(1500 * attempt);
+    }
+  }
+
+  async api<T>(path: string): Promise<T> {
+    const res = await this.get(`https://api.github.com${path}`);
+    if (!res.ok) throw new GitHubError(`${res.status} ${res.statusText} for ${path}`, res.status);
+    return (await res.json()) as T;
+  }
+
+  /** The newest runs, optionally only failed ones or one branch, up to `limit`. */
+  async runs(repo: string, opts: { limit: number; failedOnly?: boolean; branch?: string }): Promise<Run[]> {
+    const runs: Run[] = [];
+    for (let page = 1; runs.length < opts.limit; page++) {
+      const q = new URLSearchParams({ per_page: String(Math.min(100, opts.limit)), page: String(page) });
+      if (opts.failedOnly) q.set("status", "failure");
+      if (opts.branch) q.set("branch", opts.branch);
+      const { workflow_runs } = await this.api<{ workflow_runs: Run[] }>(`/repos/${repo}/actions/runs?${q}`);
+      runs.push(...workflow_runs);
+      if (workflow_runs.length < Math.min(100, opts.limit)) break;
+    }
+    return runs.slice(0, opts.limit);
+  }
+
+  /**
+   * The failed jobs of one attempt of a run, up to `limit`. Asks in pages of 30, because runs with
+   * huge test matrices can time out when asked for 100 jobs at once.
+   */
+  async failedJobs(repo: string, run: Run, attempt: number, limit: number): Promise<ApiJob[]> {
+    const base =
+      attempt === run.run_attempt
+        ? `/repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=30`
+        : `/repos/${repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=30`;
+    const failed: ApiJob[] = [];
+    for (let page = 1; page <= 10 && failed.length < limit; page++) {
+      const { jobs } = await this.api<{ jobs: ApiJob[] }>(`${base}&page=${page}`);
+      failed.push(...jobs.filter((j) => j.conclusion === "failure"));
+      if (jobs.length < 30) break;
+    }
+    return failed.slice(0, limit);
+  }
+
+  /** A job's log, or null if GitHub no longer has it (logs expire after a while). */
+  async log(repo: string, jobId: number): Promise<string | null> {
+    // fetch follows GitHub's redirect to the log file and drops the token on the way, as it should.
+    const res = await this.get(`https://api.github.com/repos/${repo}/actions/jobs/${jobId}/logs`);
+    if (!res.ok) return null;
+    return res.text();
+  }
+}

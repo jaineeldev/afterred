@@ -1,0 +1,87 @@
+# afterred-check
+
+Which of your GitHub Actions failures keep coming back?
+
+`afterred-check` reads a repo's recent failed CI runs, finds the error in each failed job's log, and groups the failures that are the same problem happening again. So you can tell the flaky test that's failed on ten commits from the failure your change just caused.
+
+```
+npx afterred-check vitejs/vite
+```
+
+```
+AfterRed check · vitejs/vite (all branches)
+Read 26 failed runs and 44 failed jobs, 3 Nov to 30 Nov.
+
+18 of 26 failed runs (69%) failed with an error that also happened on another commit.
+
+KEEPS COMING BACK
+  1  FAIL serve-bundled playground/hmr/__tests__/hmr.spec.ts > acceptExports > …
+     Error: Timeout waiting for browser logs. Waiting for: /hot updated/
+     possibly flaky · 10 commits · 10 runs · passed on re-run 1× · last 2 hours ago · first 27 days ago
+     in "pnpm run test-serve-bundled" · Build&Test: node-26, windows-latest
+     https://github.com/vitejs/vite/actions/runs/…
+```
+
+It's the first piece of [AfterRed](https://github.com/jaineeldev/afterred), a free, open-source desktop app for GitHub Actions failures that's in the works.
+
+## What you need
+
+- **Node.js 20 or newer.**
+- **A GitHub token.** GitHub only shares CI logs with signed-in users, even for public repos. If you use the [GitHub CLI](https://cli.github.com) and are logged in, that's used automatically. Otherwise make a [fine-grained token](https://github.com/settings/personal-access-tokens/new):
+  - For **public repos**, choose *Public repositories (read-only)* and add no permissions.
+  - For **your own private repos**, choose the repos and give *Actions: read-only*.
+
+  Then set it before running:
+
+  ```powershell
+  $env:GITHUB_TOKEN = "your-token"     # PowerShell
+  ```
+
+  ```sh
+  export GITHUB_TOKEN="your-token"     # macOS and Linux
+  ```
+
+## Options
+
+| Option | What it does |
+|---|---|
+| `--runs <n>` | How many recent failed runs to read. Default 50, up to 200. |
+| `--branch <name>` | Only look at one branch, like `main`. |
+| `--top <n>` | How many repeat failures to list. Default 10. |
+| `--markdown` | Print a Markdown table to paste into an issue. |
+| `--json` | Print JSON, for scripts. |
+| `--no-cache` | Don't reuse results from earlier checks. |
+
+## How it works
+
+1. It asks GitHub for the repo's most recent failed runs, plus recent runs that only went green on a re-run.
+2. For each failed job (up to 3 per run), it downloads the log and finds the lines that describe the failure: GitHub's own error annotations first, then lines that look like errors, then the last lines of the step that failed.
+3. It strips out what changes from run to run, like times, ports, temporary folders, commit hashes and line numbers, and hashes the rest into a fingerprint.
+4. Failures with the same fingerprint are the same problem. If one has happened on more than one commit, it **keeps coming back**. If it ever passed on a re-run with no code change, it's **possibly flaky**.
+
+It's a pattern, not proof, so it says so.
+
+## Privacy
+
+Everything runs on your computer. Logs go straight from GitHub to you and nowhere else. To make the next check faster, it keeps only the extracted error lines, not whole logs, in your cache folder (`%LOCALAPPDATA%\afterred-check` on Windows, `~/Library/Caches/afterred-check` on macOS, `~/.cache/afterred-check` on Linux). Delete that folder whenever you like.
+
+## Working on it
+
+```sh
+cd cli
+npm install
+npm test                     # unit tests
+npm run dev -- vitejs/vite   # run from source (Node 22.18+)
+npm run build                # compile to dist/
+```
+
+`dev/preview.ts` prints a report from logs the [fingerprint spike](../spike/fingerprint) already downloaded, with no token needed.
+
+### Releasing
+
+1. Bump the version in `package.json` and `src/version.ts`.
+2. `npm publish` runs the tests and the build first.
+
+## Licence
+
+Apache-2.0

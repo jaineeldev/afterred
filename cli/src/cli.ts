@@ -1,0 +1,143 @@
+#!/usr/bin/env node
+// afterred-check: which of a repo's CI failures keep coming back?
+
+import { execFileSync } from "node:child_process";
+import { parseArgs } from "node:util";
+import { check } from "./check.ts";
+import { GitHub, GitHubError } from "./github.ts";
+import { COLOURS, NO_COLOURS, json, markdown, text } from "./render.ts";
+import { VERSION } from "./version.ts";
+
+const HELP = `afterred-check ${VERSION}
+Which of a repo's GitHub Actions failures keep coming back?
+
+Usage
+  npx afterred-check <owner/repo> [options]
+
+Options
+  --runs <n>       How many recent failed runs to read (default 50, max 200)
+  --branch <name>  Only look at one branch, e.g. main
+  --top <n>        How many repeat failures to list (default 10)
+  --markdown       Print Markdown you can paste into an issue
+  --json           Print JSON
+  --no-cache       Don't reuse results from earlier checks
+  -h, --help       Show this help
+  -v, --version    Show the version
+
+It needs a GitHub token, because GitHub only shares logs with signed-in users.
+It uses $GITHUB_TOKEN or $GH_TOKEN, or the GitHub CLI's login if you have it.
+A fine-grained token with "Public repositories (read-only)" access is enough
+for public repos, and it can't change anything.
+
+Examples
+  npx afterred-check vitejs/vite
+  npx afterred-check my-org/api --branch main --runs 50
+`;
+
+function fail(message: string, code = 1): never {
+  process.stderr.write(`afterred-check: ${message}\n`);
+  process.exit(code);
+}
+
+function parseRepo(input: string): string | null {
+  const m = input.trim().match(/^(?:https?:\/\/github\.com\/)?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/);
+  return m ? `${m[1]}/${m[2]}` : null;
+}
+
+function findToken(): string | null {
+  const env = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  if (env?.trim()) return env.trim();
+  try {
+    const out = execFileSync("gh", ["auth", "token"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
+    return out.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function positiveInt(value: string | undefined, name: string, fallback: number, max: number): number {
+  if (value === undefined) return fallback;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1) fail(`--${name} needs a whole number above 0`, 2);
+  return Math.min(n, max);
+}
+
+async function main() {
+  let args;
+  try {
+    args = parseArgs({
+      allowPositionals: true,
+      options: {
+        runs: { type: "string" },
+        branch: { type: "string" },
+        top: { type: "string" },
+        markdown: { type: "boolean" },
+        json: { type: "boolean" },
+        "no-cache": { type: "boolean" },
+        help: { type: "boolean", short: "h" },
+        version: { type: "boolean", short: "v" },
+      },
+    });
+  } catch (err) {
+    fail(`${(err as Error).message}\nRun afterred-check --help to see the options.`, 2);
+  }
+  const { values, positionals } = args;
+  if (values.help) return void process.stdout.write(HELP);
+  if (values.version) return void process.stdout.write(`${VERSION}\n`);
+  if (!positionals.length) return void process.stdout.write(HELP);
+
+  const repo = parseRepo(positionals[0]);
+  if (!repo) fail(`"${positionals[0]}" doesn't look like a repo. Use owner/repo, e.g. vitejs/vite`, 2);
+
+  const token = findToken();
+  if (!token) {
+    fail(
+      [
+        "it needs a GitHub token to read CI logs.",
+        "",
+        "1. Make one at https://github.com/settings/personal-access-tokens/new",
+        '   Choose "Public repositories (read-only)" and add no permissions.',
+        "2. Set it, then run this again:",
+        '   PowerShell:   $env:GITHUB_TOKEN = "your-token"',
+        '   macOS/Linux:  export GITHUB_TOKEN="your-token"',
+      ].join("\n"),
+    );
+  }
+
+  const runs = positiveInt(values.runs, "runs", 50, 200);
+  const top = positiveInt(values.top, "top", 10, 100);
+  const tty = process.stderr.isTTY;
+  const status = (s: string) => tty && process.stderr.write(`\r\x1b[2K${s}`);
+
+  const gh = new GitHub(token, (mins) => status(`GitHub's hourly limit reached. Waiting about ${mins} min, then carrying on…\n`));
+  status(`Checking ${repo}…`);
+
+  let report;
+  try {
+    report = await check(gh, repo, {
+      runs,
+      jobs: 3,
+      branch: values.branch ?? null,
+      cache: !values["no-cache"],
+      onProgress: (done, total) => status(`Reading failed runs in ${repo}… ${done} of ${total}`),
+    });
+  } catch (err) {
+    status("");
+    if (err instanceof GitHubError) {
+      if (err.status === 401) fail("GitHub didn't accept the token. It may have expired, or been copied with a missing character.");
+      if (err.status === 404) fail(`couldn't find ${repo}. Check the spelling, or whether your token can see it if it's private.`);
+      if (err.status === 403) fail("GitHub refused the request. If the repo is private, the token needs read access to its Actions.");
+    }
+    fail((err as Error).message);
+  }
+  status("");
+
+  if (values.json) process.stdout.write(`${json(report)}\n`);
+  else if (values.markdown) process.stdout.write(markdown(report, Date.now(), top));
+  else {
+    const colour = process.stdout.isTTY && !process.env.NO_COLOR && process.env.TERM !== "dumb";
+    process.stdout.write(text(report, colour ? COLOURS : NO_COLOURS, process.stdout.columns ?? 100, Date.now(), top));
+  }
+}
+
+await main();

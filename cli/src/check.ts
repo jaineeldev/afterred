@@ -1,0 +1,226 @@
+// Reads a repo's recent failed runs, fingerprints each failed job, and groups the failures that are
+// the same problem coming back.
+
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { type Extracted, extract, fingerprint } from "./fingerprint.ts";
+import type { GitHub, Run } from "./github.ts";
+
+export type Failure = {
+  runId: number;
+  runUrl: string;
+  workflow: string;
+  branch: string;
+  headSha: string;
+  createdAt: string;
+  jobId: number;
+  jobName: string;
+  url: string;
+  /** This attempt failed, and the next attempt of the same run passed with no code change. */
+  passedOnRerun: boolean;
+  /** What the log says went wrong, or null when GitHub no longer has the log. */
+  extracted: Extracted | null;
+};
+
+/** One problem, and every time it happened. */
+export type Group = {
+  fp: string;
+  /** The error lines from the most recent time it happened. */
+  lines: string[];
+  step: string | null;
+  failures: Failure[];
+  commits: number;
+  runs: number;
+  passedOnRerun: number;
+  firstSeen: string;
+  lastSeen: string;
+  /** flaky: passed on re-run at least once. recurring: failed on more than one commit. once: one commit only. */
+  kind: "flaky" | "recurring" | "once";
+};
+
+export type Report = {
+  repo: string;
+  branch: string | null;
+  /** Failed runs looked at, plus re-run attempts. */
+  runsRead: number;
+  jobsRead: number;
+  from: string | null;
+  to: string | null;
+  groups: Group[];
+  /** Jobs that failed without an error of their own, usually summary jobs waiting on others. */
+  silent: Failure[];
+  /** Jobs whose log GitHub no longer has. */
+  missing: number;
+  /** Failed runs with at least one readable error. */
+  runsWithError: number;
+  /** …of those, runs where a failure also happened on another commit. */
+  runsSeenBefore: number;
+};
+
+/** Groups failures by fingerprint. Pure, so it can be tested without GitHub. */
+export function group(repo: string, branch: string | null, failures: Failure[], runsRead: number): Report {
+  const readable = failures.filter((f) => f.extracted && f.extracted.lines.length);
+  const silent = failures.filter((f) => f.extracted && !f.extracted.lines.length);
+  const missing = failures.filter((f) => !f.extracted).length;
+
+  const byFp = new Map<string, Failure[]>();
+  for (const f of readable) {
+    const fp = fingerprint(f.extracted!);
+    byFp.set(fp, [...(byFp.get(fp) ?? []), f]);
+  }
+
+  const groups: Group[] = [...byFp].map(([fp, fs]) => {
+    const sorted = [...fs].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const latest = sorted[sorted.length - 1];
+    const commits = new Set(fs.map((f) => f.headSha)).size;
+    const passedOnRerun = new Set(fs.filter((f) => f.passedOnRerun).map((f) => f.runId)).size;
+    return {
+      fp,
+      lines: latest.extracted!.lines,
+      step: latest.extracted!.step,
+      failures: sorted,
+      commits,
+      runs: new Set(fs.map((f) => f.runId)).size,
+      passedOnRerun,
+      firstSeen: sorted[0].createdAt,
+      lastSeen: latest.createdAt,
+      kind: passedOnRerun > 0 ? "flaky" : commits > 1 ? "recurring" : "once",
+    };
+  });
+
+  const rank = { flaky: 0, recurring: 0, once: 1 };
+  groups.sort(
+    (a, b) =>
+      rank[a.kind] - rank[b.kind] || b.commits - a.commits || b.failures.length - a.failures.length || b.lastSeen.localeCompare(a.lastSeen),
+  );
+
+  // Per run rather than per job, so ten matrix jobs failing the same way count once.
+  const fpOf = new Map<Failure, Group>();
+  for (const g of groups) for (const f of g.failures) fpOf.set(f, g);
+  const runs = new Map<number, Failure[]>();
+  for (const f of readable.filter((x) => !x.passedOnRerun)) runs.set(f.runId, [...(runs.get(f.runId) ?? []), f]);
+  const runsSeenBefore = [...runs.values()].filter((fs) => fs.some((f) => fpOf.get(f)!.commits > 1)).length;
+
+  const dates = failures.map((f) => f.createdAt).sort();
+  return {
+    repo,
+    branch,
+    runsRead,
+    jobsRead: failures.length,
+    from: dates[0] ?? null,
+    to: dates[dates.length - 1] ?? null,
+    groups,
+    silent,
+    missing,
+    runsWithError: runs.size,
+    runsSeenBefore,
+  };
+}
+
+export type CheckOptions = {
+  /** How many recent failed runs to read. */
+  runs: number;
+  /** Most failed jobs to read per run. */
+  jobs: number;
+  branch: string | null;
+  cache: boolean;
+  onProgress?: (done: number, total: number) => void;
+};
+
+const MAX_LOG_CHARS = 50_000_000;
+const PARALLEL = 4;
+
+/** Reads the repo's recent failures from GitHub and groups them. */
+export async function check(gh: GitHub, repo: string, opts: CheckOptions): Promise<Report> {
+  const branch = opts.branch ?? undefined;
+  const failed = await gh.runs(repo, { limit: opts.runs, failedOnly: true, branch });
+  // A run that's green now but took more than one attempt failed first with no code change in between.
+  const recent = await gh.runs(repo, { limit: 100, branch });
+  const reruns = recent.filter((r) => r.conclusion === "success" && r.run_attempt > 1).slice(0, 20);
+
+  const tasks: { run: Run; attempt: number; passedOnRerun: boolean }[] = [
+    ...failed.map((run) => ({ run, attempt: run.run_attempt, passedOnRerun: false })),
+    ...reruns.map((run) => ({ run, attempt: run.run_attempt - 1, passedOnRerun: true })),
+  ];
+
+  const cache = opts.cache ? loadCache(repo) : new Map<number, Extracted>();
+  const failures: Failure[] = [];
+  let done = 0;
+  opts.onProgress?.(0, tasks.length);
+
+  await pool(tasks, PARALLEL, async ({ run, attempt, passedOnRerun }) => {
+    try {
+      const jobs = await gh.failedJobs(repo, run, attempt, opts.jobs);
+      for (const job of jobs) {
+        let extracted = cache.get(job.id) ?? null;
+        if (!extracted) {
+          const log = await gh.log(repo, job.id);
+          if (log !== null && log.length <= MAX_LOG_CHARS) {
+            extracted = extract(log);
+            cache.set(job.id, extracted);
+          }
+        }
+        failures.push({
+          runId: run.id,
+          runUrl: run.html_url,
+          workflow: run.name,
+          branch: run.head_branch,
+          headSha: run.head_sha,
+          createdAt: run.created_at,
+          jobId: job.id,
+          jobName: job.name,
+          url: job.html_url,
+          passedOnRerun,
+          extracted,
+        });
+      }
+    } catch {
+      // One run GitHub won't give us shouldn't stop the rest. It just isn't counted.
+    }
+    opts.onProgress?.(++done, tasks.length);
+  });
+
+  if (opts.cache) saveCache(repo, cache);
+  return group(repo, opts.branch, failures, tasks.length);
+}
+
+async function pool<T>(items: T[], size: number, fn: (item: T) => Promise<void>) {
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) await fn(items[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.min(size, items.length) }, worker));
+}
+
+// Only the extracted error lines are cached, not whole logs, so the cache stays small.
+export function cacheDir(): string {
+  if (process.env.XDG_CACHE_HOME) return join(process.env.XDG_CACHE_HOME, "afterred-check");
+  if (process.platform === "win32" && process.env.LOCALAPPDATA) return join(process.env.LOCALAPPDATA, "afterred-check");
+  if (process.platform === "darwin") return join(homedir(), "Library", "Caches", "afterred-check");
+  return join(homedir(), ".cache", "afterred-check");
+}
+
+// Bump when extraction changes, so old cached results aren't mixed with new ones.
+const CACHE_VERSION = 1;
+const cacheFile = (repo: string) => join(cacheDir(), `${repo.replace("/", "__")}.v${CACHE_VERSION}.json`);
+
+function loadCache(repo: string): Map<number, Extracted> {
+  try {
+    const file = cacheFile(repo);
+    if (!existsSync(file)) return new Map();
+    const entries = JSON.parse(readFileSync(file, "utf8")) as [number, Extracted][];
+    return new Map(entries);
+  } catch {
+    return new Map();
+  }
+}
+
+function saveCache(repo: string, cache: Map<number, Extracted>) {
+  try {
+    mkdirSync(cacheDir(), { recursive: true });
+    writeFileSync(cacheFile(repo), JSON.stringify([...cache]));
+  } catch {
+    // A cache we can't write only makes the next run slower.
+  }
+}

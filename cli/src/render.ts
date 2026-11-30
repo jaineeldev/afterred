@@ -1,0 +1,165 @@
+// Turns a report into what the person reads: plain text for the terminal, Markdown to paste into an
+// issue, or JSON for scripts.
+
+import type { Group, Report } from "./check.ts";
+
+type Style = (s: string) => string;
+export type Colours = { bold: Style; dim: Style; red: Style; purple: Style; amber: Style; green: Style };
+
+const code = (open: number, close: number): Style => (s) => `\x1b[${open}m${s}\x1b[${close}m`;
+export const COLOURS: Colours = {
+  bold: code(1, 22),
+  dim: code(2, 22),
+  red: code(31, 39),
+  purple: code(35, 39),
+  amber: code(33, 39),
+  green: code(32, 39),
+};
+const plain: Style = (s) => s;
+export const NO_COLOURS: Colours = { bold: plain, dim: plain, red: plain, purple: plain, amber: plain, green: plain };
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export const day = (iso: string) => {
+  const d = new Date(iso);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+};
+
+export function ago(iso: string, now = Date.now()): string {
+  const mins = Math.round((now - new Date(iso).getTime()) / 60000);
+  if (mins < 2) return "just now";
+  if (mins < 60) return `${mins} minutes ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return hours === 1 ? "1 hour ago" : `${hours} hours ago`;
+  const days = Math.round(hours / 24);
+  if (days < 31) return days === 1 ? "yesterday" : `${days} days ago`;
+  return `on ${day(iso)}`;
+}
+
+/** Shortens GitHub runner paths for reading: the checkout folder goes, and the runner's home becomes ~. */
+export function tidy(line: string): string {
+  return line
+    .replace(/(?:\/home\/runner\/work|\/Users\/runner\/work|[A-Z]:[\\/]a)[\\/][^\\/\s]+[\\/][^\\/\s:'"`)]+[\\/]?/g, "")
+    .replace(/(?:\/home\/runner|\/Users\/runner|[A-Z]:[\\/]Users[\\/]runneradmin)(?=[\\/])/g, "~");
+}
+
+/** A long line over at most two rows, so the end of a message (often the part that differs) still shows. */
+function wrap(s: string, width: number): string[] {
+  const t = s.replace(/\s+/g, " ").trim();
+  if (t.length <= width) return [t];
+  const at = t.lastIndexOf(" ", width);
+  const split = at > width * 0.6 ? at : width;
+  return [t.slice(0, split).trimEnd(), cut(t.slice(split), width)];
+}
+
+const pct = (n: number, d: number) => (d ? Math.round((n / d) * 100) : 0);
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const cut = (s: string, width: number) => {
+  const t = s.replace(/\s+/g, " ").trim();
+  return t.length > width ? `${t.slice(0, Math.max(width - 1, 10))}…` : t;
+};
+
+function scope(r: Report) {
+  return r.branch ? `branch ${r.branch}` : "all branches";
+}
+
+function headline(r: Report): string {
+  if (!r.runsWithError) return "";
+  return `${r.runsSeenBefore} of ${r.runsWithError} failed runs (${pct(r.runsSeenBefore, r.runsWithError)}%) failed with an error that also happened on another commit.`;
+}
+
+function facts(g: Group, now: number): string[] {
+  const out = [plural(g.commits, "commit"), plural(g.runs, "run")];
+  if (g.passedOnRerun) out.push(`passed on re-run ${g.passedOnRerun}×`);
+  out.push(`last ${ago(g.lastSeen, now)}`);
+  if (g.firstSeen !== g.lastSeen) out.push(`first ${ago(g.firstSeen, now)}`);
+  return out;
+}
+
+export function text(r: Report, c: Colours = NO_COLOURS, width = 100, now = Date.now(), top = 10): string {
+  const w = Math.max(60, Math.min(width, 140)) - 6;
+  const out: string[] = [];
+  out.push(`${c.bold("AfterRed check")} ${c.dim("·")} ${c.bold(r.repo)} ${c.dim(`(${scope(r)})`)}`);
+
+  if (!r.jobsRead) {
+    out.push("", r.runsRead ? "Couldn't read any failed jobs. GitHub may have deleted the logs." : c.green("No failed runs found. Nice."), "");
+    return out.join("\n");
+  }
+
+  out.push(c.dim(`Read ${plural(r.runsRead, "failed run")} and ${plural(r.jobsRead, "failed job")}, ${day(r.from!)} to ${day(r.to!)}.`), "");
+  if (r.runsWithError) out.push(c.bold(headline(r)), "");
+
+  const repeat = r.groups.filter((g) => g.kind !== "once");
+  const once = r.groups.filter((g) => g.kind === "once");
+
+  if (repeat.length) {
+    out.push(c.bold("KEEPS COMING BACK"));
+    repeat.slice(0, top).forEach((g, i) => {
+      const badge = g.kind === "flaky" ? c.purple("possibly flaky") : c.amber("seen before");
+      const jobs = [...new Set(g.failures.map((f) => f.jobName))];
+      const [first, more] = wrap(tidy(g.lines[0]), w);
+      out.push(` ${c.bold(String(i + 1).padStart(2))}  ${first}`);
+      if (more) out.push(`     ${more}`);
+      if (g.lines[1]) out.push(`     ${c.dim(cut(tidy(g.lines[1]), w))}`);
+      out.push(`     ${badge} ${c.dim("·")} ${facts(g, now).join(c.dim(" · "))}`);
+      // Actions pinned to a commit read better without the 40-character hash.
+      const step = g.step?.replace(/@[0-9a-f]{40}\b/, "");
+      const jobList = cut(jobs[0], 50) + (jobs.length > 1 ? ` +${plural(jobs.length - 1, "other job")}` : "");
+      const where = [step ? `in "${cut(step, 50)}"` : "", jobList];
+      out.push(`     ${c.dim(where.filter(Boolean).join(" · "))}`);
+      out.push(`     ${c.dim(g.failures[g.failures.length - 1].url)}`, "");
+    });
+    if (repeat.length > top) out.push(c.dim(`     …and ${repeat.length - top} more. Use --top to see them.`), "");
+  } else {
+    out.push(c.green("Nothing keeps coming back: every failure here happened on one commit only."), "");
+  }
+
+  if (once.length) {
+    out.push(`${c.bold("SEEN ON ONE COMMIT ONLY")} ${c.dim(`(${once.length})`)}`);
+    out.push(c.dim("  New, or not repeated yet. These are the ones most likely caused by that commit."));
+    for (const g of once.slice(0, 5)) {
+      out.push(`  ${c.red("•")} ${cut(tidy(g.lines[0]), w - 22)} ${c.dim(`· ${ago(g.lastSeen, now)}`)}`);
+    }
+    if (once.length > 5) out.push(c.dim(`    …and ${once.length - 5} more`));
+    out.push("");
+  }
+
+  const notes: string[] = [];
+  if (r.silent.length) notes.push(`${plural(r.silent.length, "job")} failed without an error of its own (usually a summary job waiting on others)`);
+  if (r.missing) notes.push(`${plural(r.missing, "log")} GitHub no longer has`);
+  if (notes.length) out.push(c.dim(`Not counted: ${notes.join("; ")}.`));
+  out.push(c.dim("Patterns, not proof. Logs were read on this computer and nothing was sent anywhere else."), "");
+  return out.join("\n");
+}
+
+export function markdown(r: Report, now = Date.now(), top = 10): string {
+  const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/`/g, "'");
+  const out: string[] = [`## AfterRed check: ${r.repo}`, ""];
+  if (!r.jobsRead) return [...out, "No failed runs found.", ""].join("\n");
+  out.push(`${plural(r.runsRead, "failed run")} on ${scope(r)}, ${day(r.from!)} to ${day(r.to!)}. ${r.runsWithError ? `**${headline(r)}**` : ""}`, "");
+  const repeat = r.groups.filter((g) => g.kind !== "once").slice(0, top);
+  if (repeat.length) {
+    out.push(`| | Error | Commits | Passed on re-run | Last seen |`, `|---|---|---|---|---|`);
+    repeat.forEach((g, i) => {
+      const latest = g.failures[g.failures.length - 1];
+      out.push(`| ${i + 1} | \`${esc(cut(tidy(g.lines[0]), 120))}\` | ${g.commits} | ${g.passedOnRerun || "–"} | [${ago(g.lastSeen, now)}](${latest.url}) |`);
+    });
+    out.push("");
+  }
+  out.push(`<sub>Made with [afterred-check](https://github.com/jaineeldev/afterred). Patterns, not proof.</sub>`, "");
+  return out.join("\n");
+}
+
+export function json(r: Report): string {
+  return JSON.stringify(
+    {
+      ...r,
+      groups: r.groups.map(({ failures, ...g }) => ({
+        ...g,
+        failures: failures.map(({ extracted, ...f }) => f),
+      })),
+      silent: r.silent.map(({ extracted, ...f }) => f),
+    },
+    null,
+    2,
+  );
+}

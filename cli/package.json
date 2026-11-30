@@ -1,0 +1,25 @@
+{
+  "name": "afterred-check",
+  "version": "0.1.0",
+  "description": "Which of your GitHub Actions failures keep coming back? Finds repeat and possibly flaky CI failures in any repo.",
+  "license": "Apache-2.0",
+  "author": "Jaineel Khatri (https://github.com/jaineeldev)",
+  "homepage": "https://github.com/jaineeldev/afterred/tree/main/cli#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/jaineeldev/afterred.git", "directory": "cli" },
+  "bugs": "https://github.com/jaineeldev/afterred/issues",
+  "keywords": ["github-actions", "ci", "flaky-tests", "cli", "devops", "test-failures"],
+  "type": "module",
+  "bin": { "afterred-check": "dist/cli.js" },
+  "files": ["dist", "!dist/**/*.test.*", "README.md", "LICENSE"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test src/*.test.ts",
+    "dev": "node src/cli.ts",
+    "prepublishOnly": "npm test && npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  }
+}
