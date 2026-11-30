@@ -27,6 +27,7 @@ For errors in a live app, tools like Sentry solved this years ago: they group id
 
 AfterRed runs **after** GitHub Actions, on your own computer. It doesn't run your tests or replace pull requests. It answers one question when a run goes red: **was it your change, or something that was already broken?**
 
+- **Gives you a verdict first.** For example, *Probably not your change*, with the evidence: how often this exact failure has happened before, and whether a re-run fixed it.
 - **Compares with the last run that passed.** It picks the right baseline (same workflow, branch and event), explains why it chose it, and lets you change it.
 - **Shows what changed.** Commits, lockfile and dependency versions, job durations and the runner image, each labelled by how sure it is: *Confirmed*, *Possible factor*, *Historical pattern* or *Unknown*.
 - **Remembers failures.** It fingerprints each failure so it can tell you whether it's new, has been seen before, or is possibly intermittent, with links to the earlier runs.
@@ -34,13 +35,13 @@ AfterRed runs **after** GitHub Actions, on your own computer. It doesn't run you
 
 ## What it will look like
 
-![AfterRed run workspace: recent runs on the left, a job timeline and the failing log in the middle, and findings about what changed on the right](assets/afterred-mockup-main.png)
+![AfterRed run workspace: a verdict card saying Probably not your change above the job timeline and failing log, with findings about what changed on the right](assets/afterred-mockup-main.png)
 
-**Run workspace.** A failed run compared with the last one that passed: which job failed and how much slower it was, the error lines in the log, and findings about what changed, each labelled by how sure it is.
+**Run workspace.** The verdict comes first: this failure has happened 7 times in 30 days and usually passes on re-run, so it's probably not your change. Below it, the run compared with the last one that passed, the error in the log, and what changed.
 
-![AfterRed runs list: failed runs first, each tagged New failure, Seen before, Possibly intermittent or Previously resolved](assets/afterred-mockup-runs.png)
+![AfterRed failure history: one failure's page showing it was seen 7 times in 30 days, a strip of the days it happened, every run it failed in, and what those runs have in common](assets/afterred-mockup-failure.png)
 
-**Runs list.** Failed runs first, each tagged from your local failure history.
+**Failure history.** Like an issue in Sentry, but for a CI failure: every time it happened, whether a re-run fixed it, and what the runs have in common.
 
 *These are concept mockups with sample data. Nothing is built yet.*
 
