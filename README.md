@@ -10,7 +10,8 @@
 <p align="center">
   AfterRed is a free, open-source desktop app that will tell you.<br>
   Think Sentry, but for GitHub Actions failures.<br>
-  <em>Status: planning. There's no code to run yet. Public alpha is targeted for June 2027.</em>
+  <em>Status: early. The desktop app is targeted for a public alpha in June 2027.<br>
+  You can already try <a href="#try-it-now-afterred-check">afterred-check</a>, which finds the failures in any repo that keep coming back.</em>
 </p>
 
 ---
@@ -22,6 +23,30 @@ A GitHub Actions run goes red. You open an 18,000-line log, scroll for the error
 GitHub shows you one run at a time. It doesn't tell you whether you've seen this failure before, and it deletes logs after its retention period (90 days by default), so the history you'd need is often gone.
 
 For errors in a live app, tools like Sentry solved this years ago: they group identical errors and tell you which are new and which keep coming back. CI failures rarely get the same treatment, especially in free tools.
+
+## Try it now: afterred-check
+
+`afterred-check` is the first working piece of AfterRed. Point it at any repo and it reads the recent failed runs, matches failures that are the same problem coming back, and tells you which ones keep happening.
+
+```sh
+git clone https://github.com/jaineeldev/afterred
+cd afterred/cli
+node src/cli.ts vitejs/vite
+```
+
+You need Node.js 22.18 or newer and a read-only GitHub token. The [afterred-check README](cli/README.md) covers both in a couple of minutes.
+
+Here's what it found in Vite on 30 November 2026:
+
+```
+KEEPS COMING BACK
+  1  FAIL serve-bundled playground/hmr/__tests__/hmr.spec.ts > acceptExports > …
+     Error: Timeout waiting for browser logs. Waiting for: /hot updated/
+     seen before · 7 commits · 7 runs · last 26 minutes ago · first 3 days ago
+     in "pnpm run test-serve-bundled" · Build&Test: node-26, windows-latest
+```
+
+The same Windows test timed out on 7 different commits in 3 days. If you'd pushed one of them, it wasn't your change.
 
 ## What AfterRed will do
 
@@ -43,7 +68,7 @@ AfterRed runs **after** GitHub Actions, on your own computer. It doesn't run you
 
 **Failure history.** Like an issue in Sentry, but for a CI failure: every time it happened, whether a re-run fixed it, and what the runs have in common.
 
-*These are concept mockups with sample data. Nothing is built yet.*
+*These are concept mockups with sample data. The desktop app isn't built yet.*
 
 ## Principles
 
@@ -56,7 +81,7 @@ AfterRed runs **after** GitHub Actions, on your own computer. It doesn't run you
 
 | Phase | Dates | Focus |
 |---|---|---|
-| V0.0 Validation | Dec 2026 – Jan 2027 | Talk to developers, prove failure fingerprinting works on real logs |
+| V0.0 Validation | Dec 2026 – Jan 2027 | Talk to developers, prove failure fingerprinting works on real logs. **Started:** see below, and try [afterred-check](cli/README.md) |
 | V0.1 Foundation | Jan – Feb 2027 | Project setup, GitHub sign-in, local storage |
 | V0.2 Alpha build | Feb – Jun 2027 | Run workspace, baseline comparison, failure memory |
 | **Public alpha** | **Jun 2027** | **First version you can install** |
@@ -64,6 +89,12 @@ AfterRed runs **after** GitHub Actions, on your own computer. It doesn't run you
 | V1.0 | Feb 2028 | Polish and stable release |
 
 Dates may move: this is built alongside full-time university study.
+
+### What the first test found
+
+Before building the app, I checked whether fingerprinting works on real logs. I took the last 25 failed runs from each of 8 big open-source projects (Vite, Next.js, Prisma, Astro, pnpm, uv, Home Assistant and Node.js) and matched their failures.
+
+In about **6 out of 10 failed runs (117 of 195)**, the error had already happened on a different commit. So most of the time, a red run in these projects is an old problem coming back, not something new. The code is in [spike/fingerprint](spike/fingerprint).
 
 ## Help shape it
 
