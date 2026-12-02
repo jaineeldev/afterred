@@ -91,3 +91,50 @@ test("runner paths are shortened for reading", async () => {
   assert.equal(tidy("D:\\a\\astro\\astro\\packages\\vercel"), "packages\\vercel");
   assert.equal(tidy("/home/runner/setup-pnpm/node_modules/.bin/pnpm"), "~/setup-pnpm/node_modules/.bin/pnpm");
 });
+
+test("re-runs are found across the same days as the failed runs, not just the newest 100 runs", async () => {
+  const { check } = await import("./check.ts");
+  const run = (id: number, day: number, sha: string, conclusion: string, attempt = 1) => ({
+    id, name: "CI", event: "push", head_branch: "main", head_sha: sha, run_attempt: attempt, conclusion,
+    created_at: new Date(Date.UTC(2026, 10, day, 9)).toISOString(), html_url: `https://github.com/acme/shop/actions/runs/${id}`,
+  });
+  const failedRuns = [run(1, 29, "c3", "failure"), run(2, 20, "a1", "failure")];
+  // Run 3 passed on its second attempt, 4 days ago: far older than the newest 100 runs on a busy repo.
+  const passedRuns = [run(5, 29, "c3", "success"), run(3, 26, "b2", "success", 2), run(4, 25, "b2", "success")];
+  const log = [
+    "2026-11-29T10:00:00.1Z ##[group]Run npm test",
+    "2026-11-29T10:00:01.1Z ##[endgroup]",
+    "2026-11-29T10:00:02.1Z FAIL tests/checkout.test.ts",
+    "2026-11-29T10:00:03.1Z Error: connect ECONNRESET 127.0.0.1:5432",
+    "2026-11-29T10:00:04.1Z ##[error]Process completed with exit code 1.",
+  ].join("\n");
+  const asked: { status?: string; since?: string }[] = [];
+  const gh = {
+    runs: async (_repo: string, o: { status?: string; since?: string }) => {
+      asked.push(o);
+      return o.status === "failure" ? failedRuns : passedRuns;
+    },
+    failedJobs: async (_repo: string, r: { id: number }, attempt: number) => [
+      { id: r.id * 10 + attempt, name: "test", conclusion: "failure", html_url: `https://github.com/acme/shop/actions/runs/${r.id}/job/1` },
+    ],
+    log: async () => log,
+  };
+  const r = await check(gh as never, "acme/shop", { runs: 50, jobs: 3, branch: null, cache: false });
+  const passedQuery = asked.find((o) => o.status === "success");
+  assert.equal(passedQuery?.since, failedRuns[1].created_at);
+  assert.equal(r.groups.length, 1);
+  assert.equal(r.groups[0].kind, "flaky");
+  assert.equal(r.groups[0].passedOnRerun, 1);
+  assert.equal(r.runsWithError, 2);
+});
+
+test("only passed runs that needed more than one attempt count as re-runs", async () => {
+  const { rerunsToRead, oldest } = await import("./check.ts");
+  const run = (id: number, attempt: number, conclusion: string, at: string) =>
+    ({ id, name: "CI", event: "push", head_branch: "main", head_sha: "x", run_attempt: attempt, conclusion, created_at: at, html_url: "" });
+  const runs = [run(1, 1, "success", "2026-11-29"), run(2, 2, "success", "2026-11-28"), run(3, 3, "success", "2026-11-27"), run(4, 2, "cancelled", "2026-11-26")];
+  assert.deepEqual(rerunsToRead(runs, 40).map((r) => r.id), [2, 3]);
+  assert.deepEqual(rerunsToRead(runs, 1).map((r) => r.id), [2]);
+  assert.equal(oldest(runs), "2026-11-26");
+  assert.equal(oldest([]), null);
+});

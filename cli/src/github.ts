@@ -76,13 +76,20 @@ export class GitHub {
     return (await res.json()) as T;
   }
 
-  /** The newest runs, optionally only failed ones or one branch, up to `limit`. */
-  async runs(repo: string, opts: { limit: number; failedOnly?: boolean; branch?: string }): Promise<Run[]> {
+  /**
+   * The newest runs, up to `limit`. Optionally only failed or passed ones, one branch, or runs created
+   * on or after `since` (an ISO date). GitHub returns at most 1,000 runs for a filtered search.
+   */
+  async runs(
+    repo: string,
+    opts: { limit: number; status?: "failure" | "success"; branch?: string; since?: string },
+  ): Promise<Run[]> {
     const runs: Run[] = [];
     for (let page = 1; runs.length < opts.limit; page++) {
       const q = new URLSearchParams({ per_page: String(Math.min(100, opts.limit)), page: String(page) });
-      if (opts.failedOnly) q.set("status", "failure");
+      if (opts.status) q.set("status", opts.status);
       if (opts.branch) q.set("branch", opts.branch);
+      if (opts.since) q.set("created", `>=${opts.since}`);
       const { workflow_runs } = await this.api<{ workflow_runs: Run[] }>(`/repos/${repo}/actions/runs?${q}`);
       runs.push(...workflow_runs);
       if (workflow_runs.length < Math.min(100, opts.limit)) break;

@@ -130,14 +130,33 @@ export type CheckOptions = {
 
 const MAX_LOG_CHARS = 50_000_000;
 const PARALLEL = 4;
+/** Passed runs to look through for re-runs. 1,000 is the most GitHub returns for a filtered search. */
+const PASSED_RUNS_TO_SCAN = 1000;
+/** Re-runs to read the failed attempt of. Each costs one request for its jobs, plus up to `jobs` logs. */
+const MAX_RERUNS = 40;
+
+/**
+ * Runs that passed in the end but took more than one attempt, newest first, up to `max`. The attempt
+ * before the last one failed, and the code didn't change in between, so its failure is possibly flaky.
+ */
+export function rerunsToRead(passed: Run[], max: number): Run[] {
+  return passed.filter((r) => r.conclusion === "success" && r.run_attempt > 1).slice(0, max);
+}
+
+/** The creation time of the oldest run, or null for none. */
+export function oldest(runs: Run[]): string | null {
+  return runs.reduce<string | null>((min, r) => (min === null || r.created_at < min ? r.created_at : min), null);
+}
 
 /** Reads the repo's recent failures from GitHub and groups them. */
 export async function check(gh: GitHub, repo: string, opts: CheckOptions): Promise<Report> {
   const branch = opts.branch ?? undefined;
-  const failed = await gh.runs(repo, { limit: opts.runs, failedOnly: true, branch });
-  // A run that's green now but took more than one attempt failed first with no code change in between.
-  const recent = await gh.runs(repo, { limit: 100, branch });
-  const reruns = recent.filter((r) => r.conclusion === "success" && r.run_attempt > 1).slice(0, 20);
+  const failed = await gh.runs(repo, { limit: opts.runs, status: "failure", branch });
+  // Look for re-runs over the same days as the failed runs, not just the newest 100 runs. Busy repos
+  // run hundreds of times a day, so the newest 100 missed most re-runs.
+  const since = oldest(failed);
+  const passed = await gh.runs(repo, { limit: since ? PASSED_RUNS_TO_SCAN : 100, status: "success", branch, since: since ?? undefined });
+  const reruns = rerunsToRead(passed, MAX_RERUNS);
 
   const tasks: { run: Run; attempt: number; passedOnRerun: boolean }[] = [
     ...failed.map((run) => ({ run, attempt: run.run_attempt, passedOnRerun: false })),

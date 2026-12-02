@@ -1,0 +1,28 @@
+# Private: kept on this PC only, never pushed
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+docs/PRD.md
+private/
+*.private.md
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Dependencies and build output
+node_modules/
+dist/
+
+# Logs and caches
+*.log
+.cache/
+
+# Editor and OS files
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
