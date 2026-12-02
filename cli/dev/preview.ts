@@ -28,5 +28,6 @@ const failures: Failure[] = jobs.map((j) => ({
   passedOnRerun: j.passedOnRerun,
   extracted: j.log ? extract(readFileSync(join(CACHE, ...j.log.split(/[\\/]/)), "utf8")) : null,
 }));
-const runs = new Set(jobs.map((j) => `${j.runId}-${j.passedOnRerun}`)).size;
-process.stdout.write(text(group(repo, null, failures, runs), process.stdout.isTTY ? COLOURS : undefined, process.stdout.columns ?? 110));
+const runs = new Set(jobs.filter((j) => !j.passedOnRerun).map((j) => j.runId)).size;
+const reruns = new Set(jobs.filter((j) => j.passedOnRerun).map((j) => j.runId)).size;
+process.stdout.write(text(group(repo, null, failures, runs, reruns), process.stdout.isTTY ? COLOURS : undefined, process.stdout.columns ?? 110));

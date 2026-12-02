@@ -75,6 +75,9 @@ function facts(g: Group, now: number): string[] {
   return out;
 }
 
+/** Re-runs are read too, but they aren't failed runs, so they're counted on their own. */
+const rerunNote = (r: Report) => (r.rerunsRead ? ` Also read ${plural(r.rerunsRead, "run")} that passed on a re-run.` : "");
+
 export function text(r: Report, c: Colours = NO_COLOURS, width = 100, now = Date.now(), top = 10): string {
   const w = Math.max(60, Math.min(width, 140)) - 6;
   const out: string[] = [];
@@ -85,7 +88,7 @@ export function text(r: Report, c: Colours = NO_COLOURS, width = 100, now = Date
     return out.join("\n");
   }
 
-  out.push(c.dim(`Read ${plural(r.runsRead, "failed run")} and ${plural(r.jobsRead, "failed job")}, ${day(r.from!)} to ${day(r.to!)}.`), "");
+  out.push(c.dim(`Read ${plural(r.runsRead, "failed run")} and ${plural(r.jobsRead, "failed job")}, ${day(r.from!)} to ${day(r.to!)}.${rerunNote(r)}`), "");
   if (r.runsWithError) out.push(c.bold(headline(r)), "");
 
   const repeat = r.groups.filter((g) => g.kind !== "once");
@@ -135,7 +138,7 @@ export function markdown(r: Report, now = Date.now(), top = 10): string {
   const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/`/g, "'");
   const out: string[] = [`## AfterRed check: ${r.repo}`, ""];
   if (!r.jobsRead) return [...out, "No failed runs found.", ""].join("\n");
-  out.push(`${plural(r.runsRead, "failed run")} on ${scope(r)}, ${day(r.from!)} to ${day(r.to!)}. ${r.runsWithError ? `**${headline(r)}**` : ""}`, "");
+  out.push(`${plural(r.runsRead, "failed run")} on ${scope(r)}, ${day(r.from!)} to ${day(r.to!)}.${rerunNote(r)} ${r.runsWithError ? `**${headline(r)}**` : ""}`, "");
   const repeat = r.groups.filter((g) => g.kind !== "once").slice(0, top);
   if (repeat.length) {
     out.push(`| | Error | Commits | Passed on re-run | Last seen |`, `|---|---|---|---|---|`);

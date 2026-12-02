@@ -42,8 +42,10 @@ export type Group = {
 export type Report = {
   repo: string;
   branch: string | null;
-  /** Failed runs looked at, plus re-run attempts. */
+  /** Failed runs looked at. */
   runsRead: number;
+  /** Runs that passed on a re-run, whose failed attempt was also looked at. */
+  rerunsRead: number;
   jobsRead: number;
   from: string | null;
   to: string | null;
@@ -59,7 +61,7 @@ export type Report = {
 };
 
 /** Groups failures by fingerprint. Pure, so it can be tested without GitHub. */
-export function group(repo: string, branch: string | null, failures: Failure[], runsRead: number): Report {
+export function group(repo: string, branch: string | null, failures: Failure[], runsRead: number, rerunsRead = 0): Report {
   const readable = failures.filter((f) => f.extracted && f.extracted.lines.length);
   const silent = failures.filter((f) => f.extracted && !f.extracted.lines.length);
   const missing = failures.filter((f) => !f.extracted).length;
@@ -107,6 +109,7 @@ export function group(repo: string, branch: string | null, failures: Failure[], 
     repo,
     branch,
     runsRead,
+    rerunsRead,
     jobsRead: failures.length,
     from: dates[0] ?? null,
     to: dates[dates.length - 1] ?? null,
@@ -201,7 +204,7 @@ export async function check(gh: GitHub, repo: string, opts: CheckOptions): Promi
   });
 
   if (opts.cache) saveCache(repo, cache);
-  return group(repo, opts.branch, failures, tasks.length);
+  return group(repo, opts.branch, failures, failed.length, reruns.length);
 }
 
 async function pool<T>(items: T[], size: number, fn: (item: T) => Promise<void>) {

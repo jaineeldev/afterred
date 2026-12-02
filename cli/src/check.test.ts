@@ -138,3 +138,10 @@ test("only passed runs that needed more than one attempt count as re-runs", asyn
   assert.equal(oldest(runs), "2026-11-26");
   assert.equal(oldest([]), null);
 });
+
+test("runs that passed on a re-run are counted on their own, not as failed runs", () => {
+  const r = group("acme/shop", null, [failure("a1", 20, TIMEOUT), failure("b2", 24, TIMEOUT, { passedOnRerun: true })], 50, 2);
+  const out = text(r, undefined, 100, NOW);
+  assert.match(out, /Read 50 failed runs and 2 failed jobs, .*\. Also read 2 runs that passed on a re-run\./);
+  assert.doesNotMatch(text(group("acme/shop", null, [failure("a1", 20, TIMEOUT)], 1), undefined, 100, NOW), /Also read/);
+});
