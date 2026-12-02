@@ -169,3 +169,70 @@ test("a long line that ends in a changing dump still matches", () => {
   const b = { step: "wait", lines: [`${msg}"x-vercel-id":"sfo1::iad1::qp4vh-2"`], source: "pattern" as const };
   assert.equal(fingerprint(a), fingerprint(b));
 });
+
+test("when GitHub's annotation only says a command failed, the reason printed above it is used", () => {
+  const e = extract(log(`
+    ##[group]Run pnpm/setup@v5
+    with: version: 11
+    ##[endgroup]
+    Lockfile is up to date, resolution step is skipped
+    Error: ERR_PNPM_BROKEN_LOCKFILE
+    × The lockfile at "/home/runner/work/vite/vite/pnpm-lock.yaml" is broken: duplicate mapping key
+    ##[error]pnpm install --no-runtime exited with status 1
+  `));
+  assert.equal(e.source, "pattern");
+  assert.deepEqual(e.lines, ["Error: ERR_PNPM_BROKEN_LOCKFILE", '× The lockfile at "/home/runner/work/vite/vite/pnpm-lock.yaml" is broken: duplicate mapping key']);
+});
+
+test("the real error comes before pnpm's summary that a command failed", () => {
+  const e = extract(log(`
+    ##[group]Run pnpm run typecheck
+    pnpm run typecheck
+    ##[endgroup]
+    packages/vite typecheck: src/node/server/transformRequest.ts(378,34): error TS2345: Argument of type 'SourceMap' is not assignable.
+    packages/vite typecheck: Failed
+    [ELIFECYCLE] Command failed with exit code 1.
+    Error: ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL
+    × "pnpm recursive run" failed in /home/runner/work/vite/vite/packages/vite
+    ##[error]Process completed with exit code 1.
+  `));
+  assert.deepEqual(e.lines, ["packages/vite typecheck: src/node/server/transformRequest.ts(378,34): error TS2345: Argument of type 'SourceMap' is not assignable."]);
+});
+
+test("errors like TypeError are found, and the last lines skip 'command failed'", () => {
+  const typeError = extract(log(`
+    ##[group]Run pnpm run test-build
+    ##[endgroup]
+    ⎯⎯⎯ Unhandled Error ⎯⎯⎯
+    TypeError: Map.groupBy is not a function
+    ❯ formatErrorAttempts node_modules/.pnpm/vitest/dist/chunks/cli-api.js:9347:17
+    [ELIFECYCLE] Command failed with exit code 1.
+    ##[error]Process completed with exit code 1.
+  `));
+  assert.deepEqual(typeError.lines, ["TypeError: Map.groupBy is not a function"]);
+
+  const tail = extract(log(`
+    ##[group]Run pnpm api:check
+    ##[endgroup]
+    The public API lists are out of date.
+    Run pnpm build, then pnpm api:update, and commit the changed api.txt files.
+    ELIFECYCLE  Command failed with exit code 1.
+    ##[error]Process completed with exit code 1.
+  `));
+  assert.equal(tail.source, "tail");
+  assert.deepEqual(tail.lines, ["The public API lists are out of date.", "Run pnpm build, then pnpm api:update, and commit the changed api.txt files."]);
+});
+
+test("errors inside an action's own folded output are found", () => {
+  const e = extract(log(`
+    ##[group]Run pnpm/setup@v5
+    with: version: 11
+    ##[endgroup]
+    ##[group]Installing dependencies
+    Error: ERR_PNPM_BROKEN_LOCKFILE
+    × The lockfile is broken: duplicate mapping key
+    ##[endgroup]
+    ##[error]pnpm install --no-runtime exited with status 1
+  `));
+  assert.deepEqual(e.lines, ["Error: ERR_PNPM_BROKEN_LOCKFILE", "× The lockfile is broken: duplicate mapping key"]);
+});

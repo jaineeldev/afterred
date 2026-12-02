@@ -51,23 +51,23 @@ function wrap(s: string, width: number): string[] {
   return [t.slice(0, split).trimEnd(), cut(t.slice(split), width)];
 }
 
-const pct = (n: number, d: number) => (d ? Math.round((n / d) * 100) : 0);
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const pct = (n: number, d: number) => (d ? Math.round((n / d) * 100) : 0);
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const cut = (s: string, width: number) => {
   const t = s.replace(/\s+/g, " ").trim();
   return t.length > width ? `${t.slice(0, Math.max(width - 1, 10))}…` : t;
 };
 
-function scope(r: Report) {
+export function scope(r: Report) {
   return r.branch ? `branch ${r.branch}` : "all branches";
 }
 
-function headline(r: Report): string {
+export function headline(r: Report): string {
   if (!r.runsWithError) return "";
   return `${r.runsSeenBefore} of ${r.runsWithError} failed runs (${pct(r.runsSeenBefore, r.runsWithError)}%) failed with an error that also happened on another commit.`;
 }
 
-function facts(g: Group, now: number): string[] {
+export function facts(g: Group, now: number): string[] {
   const out = [plural(g.commits, "commit"), plural(g.runs, "run")];
   if (g.passedOnRerun) out.push(`passed on re-run ${g.passedOnRerun}×`);
   out.push(`last ${ago(g.lastSeen, now)}`);
@@ -76,7 +76,7 @@ function facts(g: Group, now: number): string[] {
 }
 
 /** Re-runs are read too, but they aren't failed runs, so they're counted on their own. */
-const rerunNote = (r: Report) => (r.rerunsRead ? ` Also read ${plural(r.rerunsRead, "run")} that passed on a re-run.` : "");
+export const rerunNote = (r: Report) => (r.rerunsRead ? ` Also read ${plural(r.rerunsRead, "run")} that passed on a re-run.` : "");
 
 export function text(r: Report, c: Colours = NO_COLOURS, width = 100, now = Date.now(), top = 10): string {
   const w = Math.max(60, Math.min(width, 140)) - 6;

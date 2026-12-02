@@ -21,10 +21,11 @@ const GENERIC =
   /^(?:Process completed with exit code \d+\.?|The operation was canceled\.?|The job was cancelled.*|The runner has received a shutdown signal.*|The job running on runner .* has exceeded the maximum execution time.*)$/i;
 
 const ERROR_PATTERNS: RegExp[] = [
-  /\bError:/,
+  /\b[A-Za-z]*Error:/, // Error:, TypeError:, StructuredError: and so on
   /\berror(?:\[[A-Z]+\d+\])?:(?!:)/i, // not Rust paths like error::test
+  /\berror TS\d+:/, // TypeScript
   /\bFAIL(?:ED|URE)?\b/,
-  /[✕✖×]\s/,
+  /[✕✖×✘]\s/,
   /AssertionError/,
   /\bpanic:/,
   /Traceback \(most recent call last\)/,
@@ -71,8 +72,10 @@ export function extract(raw: string): Extracted {
 
   lines.forEach((line, i) => {
     if (line.startsWith("##[group]")) {
-      header = true;
-      if (line.startsWith("##[group]Run ")) {
+      // Only a step's own "Run …" fold is a header (its settings and env). Other folds are output that
+      // actions tuck away, like pnpm's install log, and can hold the real error.
+      header = line.startsWith("##[group]Run ");
+      if (header) {
         step = line.slice("##[group]Run ".length).trim().slice(0, 100);
         start = i;
       }
@@ -89,26 +92,39 @@ export function extract(raw: string): Extracted {
     .filter((a) => a.text);
 
   // 1. GitHub's own error annotations, when they say more than "exit code 1" and aren't just a hash or a divider.
-  const specific = annotations.filter((a) => !GENERIC.test(a.text) && meaningful(a.text));
-  if (specific.length) {
-    return { step: stepAt[specific[0].i], lines: unique(specific.map((a) => a.text)).slice(0, MAX_LINES), source: "annotation" };
+  const useful = annotations.filter((a) => !GENERIC.test(a.text) && meaningful(a.text));
+  const telling = useful.filter((a) => !isVague(a.text));
+  if (telling.length) {
+    return { step: stepAt[telling[0].i], lines: unique(telling.map((a) => a.text)).slice(0, MAX_LINES), source: "annotation" };
   }
+  // Annotations like "pnpm install exited with status 1" only say that something failed. The reason is
+  // usually printed just above, so look there first and keep these in case nothing better turns up.
+  const vagueAnnotation: Extracted | null = useful.length
+    ? { step: stepAt[useful[0].i], lines: unique(useful.map((a) => a.text)).slice(0, MAX_LINES), source: "annotation" }
+    : null;
 
   // 2. Error-looking lines inside the step that failed (the one that ends in "Process completed with exit code").
+  //    Lines that say why come before lines that only say a command failed.
   const failedAt = annotations.length ? annotations[0].i : lines.length - 1;
   const from = annotations.length ? stepStart[failedAt] : 0;
   const body = (i: number) => !inHeader[i] && !lines[i].startsWith("##[") && lines[i].trim() !== "";
   const matches: string[] = [];
-  for (let i = from; i < failedAt && matches.length < MAX_LINES; i++) {
+  for (let i = from; i < failedAt; i++) {
     if (body(i) && looksLikeError(lines[i])) matches.push(lines[i].trim());
   }
-  if (matches.length) return { step: stepAt[failedAt], lines: unique(matches), source: "pattern" };
+  const found = unique(matches);
+  const why = found.filter((l) => !isVague(l));
+  if (why.length) return { step: stepAt[failedAt], lines: why.slice(0, MAX_LINES), source: "pattern" };
+  if (vagueAnnotation) return vagueAnnotation;
+  if (found.length) return { step: stepAt[failedAt], lines: found.slice(0, MAX_LINES), source: "pattern" };
 
-  // 3. The last few lines the step printed before it failed.
-  const tail: string[] = [];
-  for (let i = failedAt - 1; i >= from && tail.length < MAX_LINES; i--) {
-    if (body(i)) tail.unshift(lines[i].trim());
+  // 3. The last few lines the step printed before it failed, skipping ones like "ELIFECYCLE Command failed".
+  const printed: string[] = [];
+  for (let i = failedAt - 1; i >= from && printed.length < 20; i--) {
+    if (body(i)) printed.unshift(lines[i].trim());
   }
+  const saying = printed.filter((l) => !isVague(l));
+  const tail = (saying.length ? saying : printed).slice(-MAX_LINES);
   if (tail.length) return { step: stepAt[failedAt], lines: tail, source: "tail" };
 
   return { step: stepAt[failedAt] ?? null, lines: [], source: "none" };
@@ -120,7 +136,7 @@ export function normalise(line: string): string {
     // pnpm's recursive runs put the package and script in front, like ". ci:rust-test:   FAIL …".
     .replace(/^\S+ [\w:.-]+:\s{2,}/, "")
     .replace(/\\/g, "/") // Windows paths read the same as everyone else's
-    .replace(/[✕✖×]/g, "×") // test runners draw the same cross differently
+    .replace(/[✕✖×✘]/g, "×") // test runners draw the same cross differently
     .replace(/(\w)\.(?:cmd|exe|ps1|bat)\b/gi, "$1") // Windows names the same program pnpm.CMD
     // GitHub's machines keep things under a different home folder on Linux, macOS and Windows.
     .replace(/(?:\/home\/runner|\/Users\/runner|[A-Z]:\/Users\/runneradmin)(?=\/)(?!\/work\/)/g, "<home>")
@@ -159,7 +175,13 @@ const VAGUE: RegExp[] = [
  * the step (source "tail") don't count: they may not be the error at all.
  */
 export function specific(e: Extracted): boolean {
-  return e.source !== "tail" && e.lines.some((l) => !VAGUE.some((p) => p.test(normalise(l))));
+  return e.source !== "tail" && e.lines.some((l) => !isVague(l));
+}
+
+/** A line that only says a command failed, not why. */
+export function isVague(line: string): boolean {
+  const n = normalise(line);
+  return VAGUE.some((p) => p.test(n));
 }
 
 /**

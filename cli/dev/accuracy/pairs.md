@@ -137,7 +137,7 @@ step: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1
 pnpm install --no-runtime exited with status 1
 ```
 
-Answer: same (same pnpm setup install failing on the same day, likely the same outage)
+Answer: different (changed 2 Dec: the full logs show one is an outdated lockfile and the other a broken lockfile)
 
 ## Pair 8 · vitejs/vite
 

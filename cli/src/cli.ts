@@ -2,10 +2,13 @@
 // afterred-check: which of a repo's CI failures keep coming back?
 
 import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { check } from "./check.ts";
 import { GitHub, GitHubError } from "./github.ts";
-import { COLOURS, NO_COLOURS, json, markdown, text } from "./render.ts";
+import { html, reportFile } from "./html.ts";
+import { COLOURS, NO_COLOURS, headline, json, markdown, text } from "./render.ts";
 import { VERSION } from "./version.ts";
 
 const HELP = `afterred-check ${VERSION}
@@ -20,6 +23,7 @@ Options
   --top <n>        How many repeat failures to list (default 10)
   --markdown       Print Markdown you can paste into an issue
   --json           Print JSON
+  --html           Save a report you can open in your browser
   --no-cache       Don't reuse results from earlier checks
   -h, --help       Show this help
   -v, --version    Show the version
@@ -73,6 +77,7 @@ async function main() {
         top: { type: "string" },
         markdown: { type: "boolean" },
         json: { type: "boolean" },
+        html: { type: "boolean" },
         "no-cache": { type: "boolean" },
         help: { type: "boolean", short: "h" },
         version: { type: "boolean", short: "v" },
@@ -132,7 +137,15 @@ async function main() {
   }
   status("");
 
-  if (values.json) process.stdout.write(`${json(report)}\n`);
+  if (values.html) {
+    const file = resolve(reportFile(repo));
+    try {
+      writeFileSync(file, html(report, Date.now(), top));
+    } catch (err) {
+      fail(`couldn't save the report to ${file}: ${(err as Error).message}`);
+    }
+    process.stdout.write(`${headline(report) || "No repeat failures found."}\nSaved the report to ${file}\nOpen it in your browser to see it.\n`);
+  } else if (values.json) process.stdout.write(`${json(report)}\n`);
   else if (values.markdown) process.stdout.write(markdown(report, Date.now(), top));
   else {
     const colour = process.stdout.isTTY && !process.env.NO_COLOR && process.env.TERM !== "dumb";

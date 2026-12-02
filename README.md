@@ -36,17 +36,15 @@ node src/cli.ts vitejs/vite
 
 You need Node.js 22.18 or newer and a read-only GitHub token. The [afterred-check README](cli/README.md) covers both in a couple of minutes.
 
-Here's what it found in Vite on 30 November 2026:
+Add `--html` and it saves the report as a page you can open in your browser. Here's the real report for Vite's failed runs from 27 to 30 November 2026:
 
-```
-KEEPS COMING BACK
-  1  FAIL serve-bundled playground/hmr/__tests__/hmr.spec.ts > acceptExports > …
-     Error: Timeout waiting for browser logs. Waiting for: /hot updated/
-     seen before · 7 commits · 7 runs · last 26 minutes ago · first 3 days ago
-     in "pnpm run test-serve-bundled" · Build&Test: node-26, windows-latest
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/afterred-check-report-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/afterred-check-report-light.png">
+  <img alt="afterred-check report for vitejs/vite: 15 of 25 failed runs (60%) failed with an error that also happened on another commit. The top repeat is a Windows hmr.spec.ts test that timed out waiting for browser logs on 10 commits and passed on a re-run once, shown as a timeline of red dots with one purple dot." src="assets/afterred-check-report-light.png" width="760">
+</picture>
 
-The same Windows test timed out on 7 different commits in 3 days. If you'd pushed one of them, it wasn't your change.
+The same Windows test timed out on 10 different commits in 3 days, and once it passed just by re-running. If you'd pushed one of them, it probably wasn't your change.
 
 ## What AfterRed will do
 

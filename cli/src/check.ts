@@ -224,7 +224,7 @@ export function cacheDir(): string {
 }
 
 // Bump when extraction changes, so old cached results aren't mixed with new ones.
-const CACHE_VERSION = 1;
+const CACHE_VERSION = 2;
 const cacheFile = (repo: string) => join(cacheDir(), `${repo.replace("/", "__")}.v${CACHE_VERSION}.json`);
 
 function loadCache(repo: string): Map<number, Extracted> {

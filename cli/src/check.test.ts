@@ -145,3 +145,21 @@ test("runs that passed on a re-run are counted on their own, not as failed runs"
   assert.match(out, /Read 50 failed runs and 2 failed jobs, .*\. Also read 2 runs that passed on a re-run\./);
   assert.doesNotMatch(text(group("acme/shop", null, [failure("a1", 20, TIMEOUT)], 1), undefined, 100, NOW), /Also read/);
 });
+
+test("the HTML report shows log text as text and only links to GitHub", async () => {
+  const { html, reportFile } = await import("./html.ts");
+  const evil = ['<script>alert("x")</script> Error: <img src=x onerror=alert(1)>'];
+  const r = group("acme/shop", null, [
+    failure("a1", 20, evil),
+    failure("b2", 24, evil, { url: "javascript:alert(1)" }),
+    failure("c3", 29, TYPE_ERROR),
+  ], 3);
+  const page = html(r, NOW);
+  assert.ok(!page.includes("<script>alert"), "log text must be escaped");
+  assert.ok(!page.includes("<img src=x"), "log text must be escaped");
+  assert.ok(page.includes("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;"));
+  assert.ok(!page.includes('href="javascript:'), "only GitHub links are kept");
+  assert.match(page, /2 of 3 failed runs failed with an error that also happened on another commit\./);
+  assert.match(page, /Content-Security-Policy" content="default-src 'none'/);
+  assert.equal(reportFile("vitejs/vite"), "afterred-vitejs-vite.html");
+});
