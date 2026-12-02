@@ -1,0 +1,452 @@
+[
+  {
+    "pair": 1,
+    "kind": "grouped",
+    "repo": "home-assistant/core",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "2fe70e17e464",
+    "b": "2fe70e17e464"
+  },
+  {
+    "pair": 2,
+    "kind": "grouped",
+    "repo": "home-assistant/core",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "8f0322fe4419",
+    "b": "8f0322fe4419"
+  },
+  {
+    "pair": 3,
+    "kind": "grouped",
+    "repo": "nodejs/node",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "b23886434a62",
+    "b": "b23886434a62"
+  },
+  {
+    "pair": 4,
+    "kind": "grouped",
+    "repo": "prisma/prisma",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "538204020e7b",
+    "b": "538204020e7b"
+  },
+  {
+    "pair": 5,
+    "kind": "grouped",
+    "repo": "vitejs/vite",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "a91951796308",
+    "b": "a91951796308"
+  },
+  {
+    "pair": 6,
+    "kind": "grouped",
+    "repo": "astral-sh/uv",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "436dd06bd567",
+    "b": "436dd06bd567"
+  },
+  {
+    "pair": 7,
+    "kind": "grouped",
+    "repo": "vitejs/vite",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "6835277f88a4",
+    "b": "6835277f88a4"
+  },
+  {
+    "pair": 8,
+    "kind": "grouped",
+    "repo": "vitejs/vite",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "5987fa29567c",
+    "b": "5987fa29567c"
+  },
+  {
+    "pair": 9,
+    "kind": "near miss",
+    "repo": "prisma/prisma",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "cfe2478a8b3f",
+    "b": "2cefa31b5ccc"
+  },
+  {
+    "pair": 10,
+    "kind": "grouped",
+    "repo": "vercel/next.js",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "6bf8e3da898c",
+    "b": "6bf8e3da898c"
+  },
+  {
+    "pair": 11,
+    "kind": "grouped",
+    "repo": "pnpm/pnpm",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "4fdbd50992d0",
+    "b": "4fdbd50992d0"
+  },
+  {
+    "pair": 12,
+    "kind": "near miss",
+    "repo": "astral-sh/uv",
+    "similarity": 0.91,
+    "sameLines": false,
+    "a": "8eff6f83bacd",
+    "b": "e9bf7e1672df"
+  },
+  {
+    "pair": 13,
+    "kind": "near miss",
+    "repo": "withastro/astro",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "5cdbf25f44df",
+    "b": "d0024c0f8690"
+  },
+  {
+    "pair": 14,
+    "kind": "grouped",
+    "repo": "astral-sh/uv",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "e9bf7e1672df",
+    "b": "e9bf7e1672df"
+  },
+  {
+    "pair": 15,
+    "kind": "grouped",
+    "repo": "vercel/next.js",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "b717f91ceb3f",
+    "b": "b717f91ceb3f"
+  },
+  {
+    "pair": 16,
+    "kind": "grouped",
+    "repo": "prisma/prisma",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "6b6e285d07cc",
+    "b": "6b6e285d07cc"
+  },
+  {
+    "pair": 17,
+    "kind": "near miss",
+    "repo": "pnpm/pnpm",
+    "similarity": 0.92,
+    "sameLines": false,
+    "a": "c0e49332e58a",
+    "b": "5e63f9dd6c89"
+  },
+  {
+    "pair": 18,
+    "kind": "grouped",
+    "repo": "pnpm/pnpm",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "bc84a4384e22",
+    "b": "bc84a4384e22"
+  },
+  {
+    "pair": 19,
+    "kind": "near miss",
+    "repo": "astral-sh/uv",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "48db8378f061",
+    "b": "84da6e6c5ca1"
+  },
+  {
+    "pair": 20,
+    "kind": "near miss",
+    "repo": "withastro/astro",
+    "similarity": 0.86,
+    "sameLines": false,
+    "a": "f91a7b721152",
+    "b": "3ea923d1b17b"
+  },
+  {
+    "pair": 21,
+    "kind": "grouped",
+    "repo": "pnpm/pnpm",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "8903a9c88816",
+    "b": "8903a9c88816"
+  },
+  {
+    "pair": 22,
+    "kind": "near miss",
+    "repo": "prisma/prisma",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "99d472063340",
+    "b": "9c798a62ad63"
+  },
+  {
+    "pair": 23,
+    "kind": "grouped",
+    "repo": "prisma/prisma",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "e54fa1333feb",
+    "b": "e54fa1333feb"
+  },
+  {
+    "pair": 24,
+    "kind": "near miss",
+    "repo": "vercel/next.js",
+    "similarity": 0.96,
+    "sameLines": false,
+    "a": "e12f3e8e55e9",
+    "b": "ff02a275a7fa"
+  },
+  {
+    "pair": 25,
+    "kind": "grouped",
+    "repo": "nodejs/node",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "fdaccf1c8fe1",
+    "b": "fdaccf1c8fe1"
+  },
+  {
+    "pair": 26,
+    "kind": "near miss",
+    "repo": "prisma/prisma",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "1c90542230b5",
+    "b": "8de3ddb7ad28"
+  },
+  {
+    "pair": 27,
+    "kind": "near miss",
+    "repo": "astral-sh/uv",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "47ce636aa924",
+    "b": "de072425d0bd"
+  },
+  {
+    "pair": 28,
+    "kind": "near miss",
+    "repo": "vitejs/vite",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "f622df4e3632",
+    "b": "4b0eec5959c1"
+  },
+  {
+    "pair": 29,
+    "kind": "grouped",
+    "repo": "vercel/next.js",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "62ce6dd5f5d8",
+    "b": "62ce6dd5f5d8"
+  },
+  {
+    "pair": 30,
+    "kind": "near miss",
+    "repo": "astral-sh/uv",
+    "similarity": 0.91,
+    "sameLines": false,
+    "a": "8eff6f83bacd",
+    "b": "34827f0be233"
+  },
+  {
+    "pair": 31,
+    "kind": "grouped",
+    "repo": "astral-sh/uv",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "34827f0be233",
+    "b": "34827f0be233"
+  },
+  {
+    "pair": 32,
+    "kind": "grouped",
+    "repo": "withastro/astro",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "3ea923d1b17b",
+    "b": "3ea923d1b17b"
+  },
+  {
+    "pair": 33,
+    "kind": "near miss",
+    "repo": "withastro/astro",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "4d1586e1ede3",
+    "b": "31d99a975ac7"
+  },
+  {
+    "pair": 34,
+    "kind": "near miss",
+    "repo": "vitejs/vite",
+    "similarity": 0.5,
+    "sameLines": false,
+    "a": "5987fa29567c",
+    "b": "ea11be8929d3"
+  },
+  {
+    "pair": 35,
+    "kind": "grouped",
+    "repo": "withastro/astro",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "d2ee99eeba80",
+    "b": "d2ee99eeba80"
+  },
+  {
+    "pair": 36,
+    "kind": "grouped",
+    "repo": "nodejs/node",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "f5de9dec8910",
+    "b": "f5de9dec8910"
+  },
+  {
+    "pair": 37,
+    "kind": "near miss",
+    "repo": "nodejs/node",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "f9e3735c7359",
+    "b": "fdaccf1c8fe1"
+  },
+  {
+    "pair": 38,
+    "kind": "near miss",
+    "repo": "vitejs/vite",
+    "similarity": 0.91,
+    "sameLines": false,
+    "a": "6c58526c73a2",
+    "b": "00cecdb2f3c1"
+  },
+  {
+    "pair": 39,
+    "kind": "near miss",
+    "repo": "vitejs/vite",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "a91951796308",
+    "b": "df0945039f08"
+  },
+  {
+    "pair": 40,
+    "kind": "near miss",
+    "repo": "pnpm/pnpm",
+    "similarity": 0.85,
+    "sameLines": false,
+    "a": "5e63f9dd6c89",
+    "b": "4fdbd50992d0"
+  },
+  {
+    "pair": 41,
+    "kind": "near miss",
+    "repo": "pnpm/pnpm",
+    "similarity": 0.92,
+    "sameLines": false,
+    "a": "4fdbd50992d0",
+    "b": "3afdc53c4920"
+  },
+  {
+    "pair": 42,
+    "kind": "near miss",
+    "repo": "vercel/next.js",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "740e734b8e18",
+    "b": "d56a8e4ab94f"
+  },
+  {
+    "pair": 43,
+    "kind": "grouped",
+    "repo": "home-assistant/core",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "d28b79ad48e5",
+    "b": "d28b79ad48e5"
+  },
+  {
+    "pair": 44,
+    "kind": "near miss",
+    "repo": "prisma/prisma",
+    "similarity": 0.56,
+    "sameLines": false,
+    "a": "1fde7afd986c",
+    "b": "9ce3c54a6174"
+  },
+  {
+    "pair": 45,
+    "kind": "near miss",
+    "repo": "vercel/next.js",
+    "similarity": 0.96,
+    "sameLines": false,
+    "a": "e12f3e8e55e9",
+    "b": "05245f0c0eac"
+  },
+  {
+    "pair": 46,
+    "kind": "near miss",
+    "repo": "vercel/next.js",
+    "similarity": 0.96,
+    "sameLines": false,
+    "a": "ff02a275a7fa",
+    "b": "05245f0c0eac"
+  },
+  {
+    "pair": 47,
+    "kind": "near miss",
+    "repo": "home-assistant/core",
+    "similarity": 0.31,
+    "sameLines": false,
+    "a": "870c3685455a",
+    "b": "54cb0c18f394"
+  },
+  {
+    "pair": 48,
+    "kind": "grouped",
+    "repo": "withastro/astro",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "56fac54955de",
+    "b": "56fac54955de"
+  },
+  {
+    "pair": 49,
+    "kind": "grouped",
+    "repo": "withastro/astro",
+    "similarity": 1,
+    "sameLines": true,
+    "a": "f91a7b721152",
+    "b": "f91a7b721152"
+  },
+  {
+    "pair": 50,
+    "kind": "near miss",
+    "repo": "withastro/astro",
+    "similarity": 0.75,
+    "sameLines": false,
+    "a": "56fac54955de",
+    "b": "d2ee99eeba80"
+  }
+]
