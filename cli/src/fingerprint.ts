@@ -117,6 +117,8 @@ export function extract(raw: string): Extracted {
 /** Replaces the parts of a line that change from run to run, so the same failure reads the same. */
 export function normalise(line: string): string {
   return line
+    // pnpm's recursive runs put the package and script in front, like ". ci:rust-test:   FAIL …".
+    .replace(/^\S+ [\w:.-]+:\s{2,}/, "")
     .replace(/\\/g, "/") // Windows paths read the same as everyone else's
     .replace(/[✕✖×]/g, "×") // test runners draw the same cross differently
     .replace(/(\w)\.(?:cmd|exe|ps1|bat)\b/gi, "$1") // Windows names the same program pnpm.CMD
@@ -137,9 +139,38 @@ export function normalise(line: string): string {
     .trim();
 }
 
-/** A short, stable ID for a failure: the failed step and its error lines, normalised, then hashed. */
+const MAX_FINGERPRINT_CHARS = 300;
+
+// Lines that only say a command failed, not why. Checked after normalising.
+const VAGUE: RegExp[] = [
+  /\bexited \(<n>\)$/, // pnpm: command (…) … exited (1)
+  /\bexit(?:ed)? (?:with )?(?:code|status) <n>/i,
+  /ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL/,
+  /"pnpm recursive run" failed/,
+  /\bELIFECYCLE\b/,
+  /^Error: uncaught$/,
+  /^ERROR: Unexpected exit code/i,
+  /^[\w-]+: failure$/, // a summary job listing which job failed
+  /^(?:❯|at) .*node_modules\//, // stack frames inside a tool, not the code being tested
+];
+
+/**
+ * True when the error lines say what went wrong, not just that something failed. Lines from the end of
+ * the step (source "tail") don't count: they may not be the error at all.
+ */
+export function specific(e: Extracted): boolean {
+  return e.source !== "tail" && e.lines.some((l) => !VAGUE.some((p) => p.test(normalise(l))));
+}
+
+/**
+ * A short, stable ID for a failure: its error lines, normalised, then hashed. The step is only part of
+ * it when the lines are vague. The same specific error in two steps (a test shard, then the coverage
+ * merge that reads its results) is one problem, but "exited (1)" in two steps usually isn't.
+ */
 export function fingerprint(e: Extracted): string {
-  const parts = [normalise(e.step ?? ""), ...e.lines.map(normalise)];
+  // Very long lines often end in a dump (response headers, request IDs) that changes every run, so only
+  // the start of each line counts.
+  const parts = [specific(e) ? "*" : normalise(e.step ?? ""), ...e.lines.map((l) => normalise(l).slice(0, MAX_FINGERPRINT_CHARS))];
   return createHash("sha1").update(parts.join("\n")).digest("hex").slice(0, 12);
 }
 

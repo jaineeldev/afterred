@@ -141,3 +141,31 @@ test("the same failure on Linux, macOS and Windows runners reads the same", () =
   assert.equal(linux, mac);
   assert.equal(linux, windows);
 });
+
+test("a specific error in two different steps is one problem, but a vague one isn't", () => {
+  const shard = { step: "pnpm coverage:packages --shard=2/4", lines: ["TypeError: Cannot read properties of undefined (reading 'config')"], source: "pattern" as const };
+  const merge = { ...shard, step: "pnpm coverage:packages:merge" };
+  assert.equal(fingerprint(shard), fingerprint(merge));
+
+  const build = { step: "pnpm run build", lines: ["command (/home/runner/work/astro/astro/packages/astro) pnpm run build exited (2)"], source: "pattern" as const };
+  const lint = { ...build, step: "pnpm run lint" };
+  assert.notEqual(fingerprint(build), fingerprint(lint));
+
+  const tailA = { step: "make test", lines: ["Running 20 tests", "done"], source: "tail" as const };
+  assert.notEqual(fingerprint(tailA), fingerprint({ ...tailA, step: "make build" }));
+});
+
+test("pnpm's package and script prefix doesn't change the fingerprint", () => {
+  assert.equal(
+    normalise(". ci:rust-test:         FAIL [   0.043s] ( 2815/19347) pnpm-cli wasm_command_inventory::check"),
+    normalise("FAIL [   0.017s] ( 2809/22161) pnpm-cli wasm_command_inventory::check"),
+  );
+  assert.equal(normalise("Error: connect failed"), "Error: connect failed");
+});
+
+test("a long line that ends in a changing dump still matches", () => {
+  const msg = "Preview tarball was not published within 30m. ".repeat(8);
+  const a = { step: "wait", lines: [`${msg}"x-vercel-id":"iad1::iad1::wmw24-1"`], source: "pattern" as const };
+  const b = { step: "wait", lines: [`${msg}"x-vercel-id":"sfo1::iad1::qp4vh-2"`], source: "pattern" as const };
+  assert.equal(fingerprint(a), fingerprint(b));
+});
