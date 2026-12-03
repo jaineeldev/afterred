@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // afterred-check: which of a repo's CI failures keep coming back?
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -23,7 +23,8 @@ Options
   --top <n>        How many repeat failures to list (default 10)
   --markdown       Print Markdown you can paste into an issue
   --json           Print JSON
-  --html           Save a report you can open in your browser
+  --html           Save a report and open it in your browser
+  --no-open        With --html, save the report without opening it
   --no-cache       Don't reuse results from earlier checks
   -h, --help       Show this help
   -v, --version    Show the version
@@ -59,6 +60,20 @@ function findToken(): string | null {
   }
 }
 
+// Opens a file with the system's default app. No shell is involved, so the path can't run anything.
+function openInBrowser(file: string): boolean {
+  const [cmd, args] =
+    process.platform === "win32" ? ["explorer.exe", [file]] : process.platform === "darwin" ? ["open", [file]] : ["xdg-open", [file]];
+  try {
+    const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
+    child.on("error", () => {});
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function positiveInt(value: string | undefined, name: string, fallback: number, max: number): number {
   if (value === undefined) return fallback;
   const n = Number(value);
@@ -79,6 +94,7 @@ async function main() {
         json: { type: "boolean" },
         html: { type: "boolean" },
         "no-cache": { type: "boolean" },
+        "no-open": { type: "boolean" },
         help: { type: "boolean", short: "h" },
         version: { type: "boolean", short: "v" },
       },
@@ -144,7 +160,11 @@ async function main() {
     } catch (err) {
       fail(`couldn't save the report to ${file}: ${(err as Error).message}`);
     }
-    process.stdout.write(`${headline(report) || "No repeat failures found."}\nSaved the report to ${file}\nOpen it in your browser to see it.\n`);
+    // Only open a browser when a person is watching, not when a script runs it.
+    const opening = !values["no-open"] && process.stdout.isTTY && openInBrowser(file);
+    process.stdout.write(
+      `${headline(report) || "No failed runs with an error to compare."}\nSaved the report to ${file}\n${opening ? "Opening it in your browser…" : "Open it in your browser to see it."}\n`,
+    );
   } else if (values.json) process.stdout.write(`${json(report)}\n`);
   else if (values.markdown) process.stdout.write(markdown(report, Date.now(), top));
   else {

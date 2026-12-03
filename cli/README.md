@@ -61,7 +61,8 @@ There's nothing to install. It uses only what comes with Node.
 | `--top <n>` | How many repeat failures to list. Default 10. |
 | `--markdown` | Print a Markdown table to paste into an issue. |
 | `--json` | Print JSON, for scripts. |
-| `--html` | Save the report as a web page, like `afterred-vitejs-vite.html`, in the current folder. Open it in your browser to see each repeat failure on a timeline. It loads nothing from the internet. |
+| `--html` | Save the report as a web page, like `afterred-vitejs-vite.html`, in the current folder, and open it in your browser. It shows each repeat failure on a timeline and loads nothing from the internet. |
+| `--no-open` | With `--html`, save the page without opening it. |
 | `--no-cache` | Don't reuse results from earlier checks. |
 
 ## How it works

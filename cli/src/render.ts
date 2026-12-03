@@ -62,9 +62,22 @@ export function scope(r: Report) {
   return r.branch ? `branch ${r.branch}` : "all branches";
 }
 
-export function headline(r: Report): string {
-  if (!r.runsWithError) return "";
-  return `${r.runsSeenBefore} of ${r.runsWithError} failed runs (${pct(r.runsSeenBefore, r.runsWithError)}%) failed with an error that also happened on another commit.`;
+// Below this many failed runs, a percentage says very little, so the report says so.
+export const FEW_RUNS = 10;
+export const fewRuns = (r: Report) => r.runsWithError > 0 && r.runsWithError < FEW_RUNS;
+
+export function headline(r: Report, withPercent = true): string {
+  const n = r.runsWithError;
+  if (!n) return "";
+  const few = fewRuns(r) ? " That's too few runs to say much yet." : "";
+  if (!r.runsSeenBefore) {
+    const none = n === 1
+      ? "The 1 failed run had an error that didn't happen on any other commit."
+      : `None of the ${n} failed runs had an error that also happened on another commit.`;
+    return none + few;
+  }
+  const percent = withPercent && !fewRuns(r) ? ` (${pct(r.runsSeenBefore, n)}%)` : "";
+  return `${r.runsSeenBefore} of ${plural(n, "failed run")}${percent} failed with an error that also happened on another commit.${few}`;
 }
 
 export function facts(g: Group, now: number): string[] {

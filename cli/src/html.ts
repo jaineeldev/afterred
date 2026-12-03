@@ -5,7 +5,7 @@
 // contain anything.
 
 import type { Failure, Group, Report } from "./check.ts";
-import { ago, day, facts, pct, plural, rerunNote, scope, tidy } from "./render.ts";
+import { ago, day, facts, fewRuns, headline, pct, plural, rerunNote, scope, tidy } from "./render.ts";
 import { VERSION } from "./version.ts";
 
 /** The file name the report is saved as, like afterred-vitejs-vite.html. */
@@ -85,15 +85,17 @@ export function html(r: Report, now = Date.now(), top = 10): string {
   if (r.silent.length) notes.push(`${plural(r.silent.length, "job")} failed without an error of its own (usually a summary job waiting on others)`);
   if (r.missing) notes.push(`${plural(r.missing, "log")} GitHub no longer has`);
 
+  // A big "0%", or a percentage of three runs, would look more certain than it is.
+  const showPercent = r.runsSeenBefore > 0 && !fewRuns(r);
   let main: string;
   if (!r.jobsRead) {
     main = `<p class="empty">${r.runsRead ? "Couldn't read any failed jobs. GitHub may have deleted the logs." : "No failed runs found. Nice."}</p>`;
   } else {
     main = `
-    <section class="lead">
-      <p class="big">${pct(r.runsSeenBefore, r.runsWithError)}<span>%</span></p>
+    <section class="lead${showPercent ? "" : " plain"}">
+      ${showPercent ? `<p class="big">${pct(r.runsSeenBefore, r.runsWithError)}<span>%</span></p>` : ""}
       <div>
-        <p class="claim">${r.runsSeenBefore} of ${r.runsWithError} failed runs failed with an error that also happened on another commit.</p>
+        <p class="claim">${esc(headline(r, false))}</p>
         ${runStrip(r)}
         <p class="key"><span class="cell seen"></span> error seen on another commit <span class="cell"></span> seen on this commit only</p>
       </div>
@@ -174,6 +176,7 @@ h1 { font-size: 30px; line-height: 1.2; letter-spacing: -0.025em; margin: 36px 0
 .meta { color: var(--muted); margin: 0; font-size: 14px; }
 
 .lead { display: grid; grid-template-columns: auto 1fr; gap: 28px; align-items: start; margin: 36px 0 8px; padding: 28px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.lead.plain { grid-template-columns: 1fr; }
 .big { margin: 0; font-size: 64px; line-height: 0.9; font-weight: 650; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
 .big span { font-size: 30px; color: var(--muted); margin-left: 2px; letter-spacing: 0; }
 .claim { margin: 0 0 14px; font-size: 17px; line-height: 1.45; color: var(--text); max-width: 46ch; }

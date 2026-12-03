@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { type Failure, group } from "./check.ts";
-import { markdown, text } from "./render.ts";
+import { headline, markdown, text } from "./render.ts";
 
 const NOW = Date.parse("2026-11-30T12:00:00Z");
 let id = 0;
@@ -68,9 +68,27 @@ test("the text report leads with the answer and lists repeats first", () => {
   const r = group("acme/shop", "main", [failure("a1", 20, TIMEOUT), failure("b2", 28, TIMEOUT), failure("c3", 29, TYPE_ERROR)], 3);
   const out = text(r, undefined, 100, NOW);
   assert.match(out, /AfterRed check · acme\/shop \(branch main\)/);
-  assert.match(out, /2 of 3 failed runs \(67%\) failed with an error that also happened on another commit\./);
+  assert.match(out, /2 of 3 failed runs failed with an error that also happened on another commit\. That's too few runs to say much yet\./);
   assert.ok(out.indexOf("KEEPS COMING BACK") < out.indexOf("SEEN ON ONE COMMIT ONLY"));
   assert.match(out, /seen before · 2 commits · 2 runs · last 2 days ago · first 10 days ago/);
+});
+
+test("the headline shows a percentage only when there are enough runs to mean something", () => {
+  const many = [...Array(8)].map((_, i) => failure(`s${i}`, 10 + i, TIMEOUT)).concat([failure("t1", 25, TYPE_ERROR), failure("t2", 26, ["Error: disk full"])]);
+  assert.equal(headline(group("acme/shop", null, many, 10)), "8 of 10 failed runs (80%) failed with an error that also happened on another commit.");
+
+  const none = group("acme/shop", null, [failure("a1", 20, TIMEOUT), failure("b2", 21, TYPE_ERROR), failure("c3", 22, ["Error: disk full"])], 3);
+  assert.equal(headline(none), "None of the 3 failed runs had an error that also happened on another commit. That's too few runs to say much yet.");
+
+  const one = group("acme/shop", null, [failure("a1", 20, TIMEOUT)], 1);
+  assert.equal(headline(one), "The 1 failed run had an error that didn't happen on any other commit. That's too few runs to say much yet.");
+});
+
+test("the HTML report leaves out the big percentage when it would mislead", async () => {
+  const { html } = await import("./html.ts");
+  const none = html(group("acme/shop", null, [failure("a1", 20, TIMEOUT), failure("b2", 21, TYPE_ERROR)], 2), NOW);
+  assert.ok(!none.includes('class="big"'), "no big 0%");
+  assert.match(none, /None of the 2 failed runs had an error/);
 });
 
 test("no failures gets a short, friendly answer", () => {
