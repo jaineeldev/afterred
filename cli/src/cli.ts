@@ -6,6 +6,7 @@ import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { check } from "./check.ts";
+import { explain, explainJson, explainText, parseRunLink } from "./explain.ts";
 import { GitHub, GitHubError } from "./github.ts";
 import { html, reportFile } from "./html.ts";
 import { COLOURS, NO_COLOURS, headline, json, markdown, text } from "./render.ts";
@@ -16,9 +17,11 @@ Which of a repo's GitHub Actions failures keep coming back?
 
 Usage
   node src/cli.ts <owner/repo> [options]
+  node src/cli.ts <link to a failed run>     explain one run
 
 Options
   --runs <n>       How many recent failed runs to read (default 50, max 200)
+  --run <id>       Explain one run: seen before?, last passed run, what changed
   --branch <name>  Only look at one branch, e.g. main
   --top <n>        How many repeat failures to list (default 10)
   --markdown       Print Markdown you can paste into an issue
@@ -37,6 +40,7 @@ for public repos, and it can't change anything.
 Examples
   node src/cli.ts vitejs/vite
   node src/cli.ts my-org/api --branch main --runs 100
+  node src/cli.ts https://github.com/vitejs/vite/actions/runs/123456789
 `;
 
 function fail(message: string, code = 1): never {
@@ -74,6 +78,15 @@ function openInBrowser(file: string): boolean {
   }
 }
 
+function gitHubFail(err: unknown, notFound: string): never {
+  if (err instanceof GitHubError) {
+    if (err.status === 401) fail("GitHub didn't accept the token. It may have expired, or been copied with a missing character.");
+    if (err.status === 404) fail(notFound);
+    if (err.status === 403) fail("GitHub refused the request. If the repo is private, the token needs read access to its Actions.");
+  }
+  fail((err as Error).message);
+}
+
 function positiveInt(value: string | undefined, name: string, fallback: number, max: number): number {
   if (value === undefined) return fallback;
   const n = Number(value);
@@ -88,6 +101,7 @@ async function main() {
       allowPositionals: true,
       options: {
         runs: { type: "string" },
+        run: { type: "string" },
         branch: { type: "string" },
         top: { type: "string" },
         markdown: { type: "boolean" },
@@ -107,7 +121,14 @@ async function main() {
   if (values.version) return void process.stdout.write(`${VERSION}\n`);
   if (!positionals.length) return void process.stdout.write(HELP);
 
-  const repo = parseRepo(positionals[0]);
+  const link = parseRunLink(positionals[0]);
+  const repo = link?.repo ?? parseRepo(positionals[0]);
+  let runId: number | null = link?.run ?? null;
+  if (values.run !== undefined) {
+    runId = parseRunLink(values.run)?.run ?? (/^\d+$/.test(values.run.trim()) ? Number(values.run.trim()) : null);
+    if (runId === null) fail(`--run needs a run's number from its link, like 123456789, or the link itself`, 2);
+  }
+  if (runId !== null && (values.html || values.markdown || values.branch)) fail("--html, --markdown and --branch don't work when explaining one run yet", 2);
   if (!repo) fail(`"${positionals[0]}" doesn't look like a repo. Use owner/repo, e.g. vitejs/vite`, 2);
 
   const token = findToken();
@@ -133,6 +154,27 @@ async function main() {
   const gh = new GitHub(token, (mins) => status(`GitHub's hourly limit reached. Waiting about ${mins} min, then carrying on…\n`));
   status(`Checking ${repo}…`);
 
+  if (runId !== null) {
+    let explained;
+    try {
+      explained = await explain(gh, repo, runId, {
+        runs,
+        cache: !values["no-cache"],
+        onProgress: (done, total) => status(`Reading recent failures in ${repo} to compare with… ${done} of ${total}`),
+      });
+    } catch (err) {
+      status("");
+      gitHubFail(err, `couldn't find run ${runId} in ${repo}. Check the link, or whether your token can see the repo.`);
+    }
+    status("");
+    if (values.json) process.stdout.write(`${explainJson(explained)}\n`);
+    else {
+      const colour = process.stdout.isTTY && !process.env.NO_COLOR && process.env.TERM !== "dumb";
+      process.stdout.write(explainText(explained, colour ? COLOURS : NO_COLOURS, process.stdout.columns ?? 100));
+    }
+    return;
+  }
+
   let report;
   try {
     report = await check(gh, repo, {
@@ -144,12 +186,7 @@ async function main() {
     });
   } catch (err) {
     status("");
-    if (err instanceof GitHubError) {
-      if (err.status === 401) fail("GitHub didn't accept the token. It may have expired, or been copied with a missing character.");
-      if (err.status === 404) fail(`couldn't find ${repo}. Check the spelling, or whether your token can see it if it's private.`);
-      if (err.status === 403) fail("GitHub refused the request. If the repo is private, the token needs read access to its Actions.");
-    }
-    fail((err as Error).message);
+    gitHubFail(err, `couldn't find ${repo}. Check the spelling, or whether your token can see it if it's private.`);
   }
   status("");
 

@@ -43,7 +43,7 @@ export function tidy(line: string): string {
 }
 
 /** A long line over at most two rows, so the end of a message (often the part that differs) still shows. */
-function wrap(s: string, width: number): string[] {
+export function wrap(s: string, width: number): string[] {
   const t = s.replace(/\s+/g, " ").trim();
   if (t.length <= width) return [t];
   const at = t.lastIndexOf(" ", width);
@@ -53,7 +53,7 @@ function wrap(s: string, width: number): string[] {
 
 export const pct = (n: number, d: number) => (d ? Math.round((n / d) * 100) : 0);
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-const cut = (s: string, width: number) => {
+export const cut = (s: string, width: number) => {
   const t = s.replace(/\s+/g, " ").trim();
   return t.length > width ? `${t.slice(0, Math.max(width - 1, 10))}…` : t;
 };

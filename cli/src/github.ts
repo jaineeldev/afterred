@@ -11,6 +11,19 @@ export type Run = {
   conclusion: string | null;
   created_at: string;
   html_url: string;
+  workflow_id?: number;
+  run_number?: number;
+  /** The commit message's first line, or the pull request's title. */
+  display_title?: string;
+};
+
+/** The parts of GitHub's compare response afterred-check reads. */
+export type Comparison = {
+  /** "diverged" when the base commit isn't in the head's history, for example after a rebase. */
+  status?: "ahead" | "behind" | "diverged" | "identical";
+  total_commits: number;
+  commits: { sha: string; commit: { message: string; author: { name: string } | null }; author: { login: string } | null }[];
+  files?: { filename: string; status: string; patch?: string }[];
 };
 
 export type ApiJob = {
@@ -113,6 +126,33 @@ export class GitHub {
       if (jobs.length < 30) break;
     }
     return failed.slice(0, limit);
+  }
+
+  /** One run, by its id. */
+  run(repo: string, id: number): Promise<Run> {
+    return this.api<Run>(`/repos/${repo}/actions/runs/${id}`);
+  }
+
+  /**
+   * The newest passed run of the same workflow that matches `filter`: created before a time, or on one
+   * commit. Null if there isn't one.
+   */
+  async passedRun(repo: string, run: Run, filter: { before: string; branch: string; event: string } | { sha: string }): Promise<Run | null> {
+    if (!run.workflow_id) return null;
+    const q = new URLSearchParams({ status: "success", per_page: "1" });
+    if ("sha" in filter) q.set("head_sha", filter.sha);
+    else {
+      q.set("branch", filter.branch);
+      q.set("event", filter.event);
+      q.set("created", `<${filter.before}`);
+    }
+    const { workflow_runs } = await this.api<{ workflow_runs: Run[] }>(`/repos/${repo}/actions/workflows/${run.workflow_id}/runs?${q}`);
+    return workflow_runs[0] ?? null;
+  }
+
+  /** What changed between two commits: the commits in between and the files they touched. */
+  compare(repo: string, base: string, head: string): Promise<Comparison> {
+    return this.api<Comparison>(`/repos/${repo}/compare/${base}...${head}?per_page=100`);
   }
 
   /** A job's log, or null if GitHub no longer has it (logs expire after a while). */

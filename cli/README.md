@@ -57,6 +57,7 @@ There's nothing to install. It uses only what comes with Node.
 | Option | What it does |
 |---|---|
 | `--runs <n>` | How many recent failed runs to read. Default 50, up to 200. |
+| `--run <id>` | Explain one run instead (see below). You can also just paste the run's link. |
 | `--branch <name>` | Only look at one branch, like `main`. |
 | `--top <n>` | How many repeat failures to list. Default 10. |
 | `--markdown` | Print a Markdown table to paste into an issue. |
@@ -64,6 +65,23 @@ There's nothing to install. It uses only what comes with Node.
 | `--html` | Save the report as a web page, like `afterred-vitejs-vite.html`, in the current folder, and open it in your browser. It shows each repeat failure on a timeline and loads nothing from the internet. |
 | `--no-open` | With `--html`, save the page without opening it. |
 | `--no-cache` | Don't reuse results from earlier checks. |
+
+## Explain one run
+
+Paste the link to a failed run (or one of its jobs) to ask about just that run:
+
+```sh
+node src/cli.ts https://github.com/owner/repo/actions/runs/123456789
+```
+
+It gives a short answer first, like *Probably not your change*, then the evidence behind it:
+
+- **What failed,** and whether each error already happened on earlier commits, or went away on a re-run.
+- **Same commit:** whether another run of the same workflow passed on this exact commit.
+- **Compared with:** the last run of the same workflow, branch and event that passed before this one, and why it picked that run.
+- **What changed since then:** the commits in between, plus any dependency versions (from `package.json` and `requirements*.txt`), lockfiles or workflow files they changed.
+
+Each finding says how sure it is: **Confirmed**, **Historical pattern**, **Possible factor** or **Unknown**. It reads the repo's recent failures first to have something to compare with, so the first time takes as long as a normal check. Add `--json` for scripts.
 
 ## How it works
 

@@ -1,0 +1,199 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { Failure } from "./check.ts";
+import { type Explained, type Finding, depChanges, explain, explainText, factorLines, findingsFor, parseRunLink, summariseChanges, verdict } from "./explain.ts";
+import type { GitHub, Run } from "./github.ts";
+import { group } from "./check.ts";
+import { NO_COLOURS } from "./render.ts";
+
+const NOW = Date.parse("2026-11-30T12:00:00Z");
+const at = (day: number) => new Date(Date.UTC(2026, 10, day, 9)).toISOString();
+
+const PKG_PATCH = `@@ -10,7 +10,7 @@
+   "dependencies": {
+-    "@prisma/client": "6.1.0",
++    "@prisma/client": "6.2.0",
+     "react": "^19.0.0",
++    "zod": "^3.24.0",
+-    "left-pad": "1.3.0"
+   },
+-  "version": "1.0.0",
++  "version": "1.0.1",
+-  "description": "shop"
++  "description": "the shop"`;
+
+test("dependency changes are read from package.json and requirements diffs", () => {
+  assert.deepEqual(depChanges("package.json", PKG_PATCH), [
+    { name: "@prisma/client", from: "6.1.0", to: "6.2.0", file: "package.json" },
+    { name: "left-pad", from: "1.3.0", to: null, file: "package.json" },
+    { name: "zod", from: null, to: "^3.24.0", file: "package.json" },
+  ], "the package's own version and non-version fields are left out");
+  assert.deepEqual(depChanges("api/requirements-dev.txt", "-requests==2.31.0\n+requests==2.32.0\n pytest==8.0"), [
+    { name: "requests", from: "2.31.0", to: "2.32.0", file: "api/requirements-dev.txt" },
+  ]);
+  assert.deepEqual(depChanges("README.md", "-a\n+b"), [], "other files are ignored");
+  assert.deepEqual(depChanges("package.json", undefined), [], "GitHub leaves out the diff for big files");
+});
+
+test("a comparison is boiled down to commits, dependency, lockfile and workflow changes", () => {
+  const c = summariseChanges({
+    total_commits: 2,
+    commits: [
+      { sha: "1111111aaaa", commit: { message: "Bump prisma\n\nlong body", author: { name: "Al" } }, author: { login: "al" } },
+      { sha: "2222222bbbb", commit: { message: "Fix cart", author: { name: "Bo" } }, author: null },
+    ],
+    files: [
+      { filename: "package.json", status: "modified", patch: PKG_PATCH },
+      { filename: "pnpm-lock.yaml", status: "modified" },
+      { filename: ".github/workflows/ci.yml", status: "modified", patch: "" },
+      { filename: "src/cart.ts", status: "modified", patch: "" },
+    ],
+  });
+  assert.equal(c.files, 4);
+  assert.deepEqual(c.commits, [
+    { sha: "2222222", message: "Fix cart", author: "Bo" },
+    { sha: "1111111", message: "Bump prisma", author: "al" },
+  ], "newest first, first line only");
+  assert.deepEqual(c.lockfiles, ["pnpm-lock.yaml"]);
+  assert.deepEqual(c.workflows, [".github/workflows/ci.yml"]);
+  assert.equal(c.deps[0].name, "@prisma/client");
+});
+
+test("run links are understood, including links to a job or an attempt", () => {
+  assert.deepEqual(parseRunLink("https://github.com/vitejs/vite/actions/runs/123"), { repo: "vitejs/vite", run: 123 });
+  assert.deepEqual(parseRunLink("https://github.com/vitejs/vite/actions/runs/123/job/456"), { repo: "vitejs/vite", run: 123 });
+  assert.deepEqual(parseRunLink("https://github.com/vitejs/vite/actions/runs/123/attempts/2"), { repo: "vitejs/vite", run: 123 });
+  assert.equal(parseRunLink("vitejs/vite"), null);
+  assert.equal(parseRunLink("https://example.com/vitejs/vite/actions/runs/123"), null);
+});
+
+let id = 0;
+function failure(sha: string, day: number, lines: string[], extra: Partial<Failure> = {}): Failure {
+  id++;
+  return {
+    runId: id, runUrl: `https://github.com/acme/shop/actions/runs/${id}`, workflow: "CI", branch: "main", headSha: sha,
+    createdAt: at(day), jobId: id, jobName: "test", url: `https://github.com/acme/shop/actions/runs/${id}/job/${id}`,
+    passedOnRerun: false, extracted: { step: "npm test", lines, source: "pattern" }, ...extra,
+  };
+}
+const RESET = ["FAIL tests/checkout.test.ts", "Error: connect ECONNRESET 127.0.0.1:5432"];
+const TYPE = ["src/cart.ts(12,5): error TS2322: Type 'string' is not assignable to type 'number'."];
+
+test("each failed job is matched against earlier and later commits in the history", () => {
+  const past = [failure("a1", 20, RESET), failure("b2", 24, RESET, { passedOnRerun: true }), failure("d4", 29, TYPE)];
+  const mine = [failure("c3", 27, RESET), failure("c3", 27, TYPE), failure("c3", 27, [], {}), failure("c3", 27, RESET, { extracted: null })];
+  const r = group("acme/shop", null, [...past, ...mine], 5);
+  const f = findingsFor(mine, r.groups, { sha: "c3", createdAt: at(27) });
+  assert.equal(f[0].earlierCommits, 2);
+  assert.equal(f[0].passedOnRerun, 1);
+  assert.equal(f[0].firstSeen, at(20));
+  assert.deepEqual([f[1].earlierCommits, f[1].laterCommits], [0, 1], "the type error only came back afterwards");
+  assert.equal(f[2].unreadable, "silent");
+  assert.equal(f[3].unreadable, "missing");
+});
+
+const finding = (x: Partial<Finding>): Finding => ({
+  jobName: "test", url: "", step: null, lines: ["Error: boom"], unreadable: null, earlierCommits: 0, laterCommits: 0, passedOnRerun: 0, firstSeen: null, ...x,
+});
+
+test("the verdict is hedged, and follows the evidence", () => {
+  assert.equal(verdict([finding({ earlierCommits: 6, passedOnRerun: 5 })], null, null).reason,
+    "This error already happened on 6 earlier commits, and went away on a re-run 5 times.");
+  assert.equal(verdict([finding({ earlierCommits: 1 })], null, null).title, "Probably not your change");
+  assert.equal(verdict([finding({})], { number: 1838, url: "" }, null).reason,
+    "The same commit passed in run #1838, so the code alone doesn't explain this failure.");
+  assert.equal(verdict([finding({ earlierCommits: 2 }), finding({})], null, null).kind, "mixed");
+  assert.equal(verdict([finding({})], null, at(20)).reason, "This error hasn't happened on any other commit since 20 Nov. Start with what changed.");
+  assert.match(verdict([finding({ laterCommits: 3 })], null, null).reason, /first appeared in this run, then happened on 3 later commits/);
+  assert.equal(verdict([finding({ unreadable: "missing" })], null, null).kind, "unknown");
+});
+
+// A pretend GitHub with three failed runs of the same error, a baseline, and a dependency bump in between.
+function fakeGitHub(): GitHub {
+  const log = (lines: string[]) => ["##[group]Run npm test", "npm test", "##[endgroup]", ...lines, "##[error]Process completed with exit code 1."].join("\n");
+  const mk = (n: number, sha: string, day: number, extra: Partial<Run> = {}): Run => ({
+    id: n, name: "CI", event: "push", head_branch: "main", head_sha: sha, run_attempt: 1, conclusion: "failure",
+    created_at: at(day), html_url: `https://github.com/acme/shop/actions/runs/${n}`, workflow_id: 7, run_number: n, display_title: `Commit ${sha}`, ...extra,
+  });
+  const failed = [mk(1842, "c3", 28, { display_title: "Bump @prisma/client to 6.2.0" }), mk(1835, "b2", 25), mk(1830, "a1", 21)];
+  const base = mk(1838, "z9", 27, { conclusion: "success" });
+  return {
+    runs: async (_: string, o: { status?: string }) => (o.status === "failure" ? failed : []),
+    failedJobs: async (_: string, run: Run) => [{ id: run.id * 10, name: "test (ubuntu)", conclusion: "failure", html_url: `${run.html_url}/job/${run.id * 10}` }],
+    log: async () => log(["FAIL tests/checkout.test.ts > creates order", "Error: connect ECONNRESET 127.0.0.1:5432"]),
+    run: async (_: string, n: number) => failed.find((r) => r.id === n)!,
+    passedRun: async (_: string, _run: Run, filter: object) => ("sha" in filter ? null : base),
+    compare: async () => ({
+      total_commits: 1,
+      commits: [{ sha: "c3c3c3c3", commit: { message: "Bump @prisma/client to 6.2.0", author: { name: "Al" } }, author: { login: "al" } }],
+      files: [{ filename: "package.json", status: "modified", patch: PKG_PATCH }, { filename: "pnpm-lock.yaml", status: "modified" }],
+    }),
+  } as unknown as GitHub;
+}
+
+test("explaining a run puts the verdict first, then the evidence, the baseline and what changed", async () => {
+  const e: Explained = await explain(fakeGitHub(), "acme/shop", 1842, { runs: 50, cache: false });
+  assert.equal(e.verdict.title, "Probably not your change");
+  assert.equal(e.findings[0].earlierCommits, 2);
+  assert.equal(e.baseline?.number, 1838);
+  assert.equal(e.changes?.deps[0].to, "6.2.0");
+
+  const out = explainText(e, NO_COLOURS, 110, NOW);
+  assert.match(out, /AfterRed check · acme\/shop · run #1842/);
+  assert.ok(out.indexOf("Probably not your change") < out.indexOf("WHAT FAILED"), "verdict first");
+  assert.match(out, /Historical pattern · 2 earlier commits/);
+  assert.match(out, /Run #1838: the last run of "CI" on main \(push\) that passed before this one, 1 day earlier\./);
+  assert.match(out, /Possible factor · @prisma\/client 6\.1\.0 → 6\.2\.0 \(package\.json\)/);
+  assert.match(out, /Possible factor · pnpm-lock\.yaml changed/);
+  assert.match(out, /Patterns, not proof/);
+});
+
+test("a rebased branch and GitHub's 300-file limit are called out, and long lists are grouped by file", () => {
+  const deps = Array.from({ length: 7 }, (_, i) => `-    "docs-dep-${i}": "1.0.${i}",\n+    "docs-dep-${i}": "1.0.${i + 1}",`).join("\n");
+  const ch = summariseChanges({
+    status: "diverged",
+    total_commits: 181,
+    commits: [],
+    files: [
+      { filename: "docs/package.json", status: "modified", patch: deps },
+      { filename: "package.json", status: "modified", patch: `-    "@types/node": "^24.19.2",\n+    "@types/node": "^26.6.11",` },
+      { filename: "pnpm-lock.yaml", status: "modified" },
+      ...Array.from({ length: 297 }, (_, i) => ({ filename: `src/file${i}.ts`, status: "modified" })),
+    ],
+  });
+  assert.equal(ch.rebased, true);
+  assert.equal(ch.filesCapped, true);
+  assert.deepEqual(factorLines(ch), [
+    "docs/package.json: 7 dependency versions changed",
+    "@types/node ^24.19.2 → ^26.6.11 (package.json)",
+    "pnpm-lock.yaml changed",
+  ]);
+
+  const out = explainText(
+    {
+      repo: "acme/shop",
+      run: { id: 2, number: 2, url: "u", workflow: "CI", event: "pull_request", branch: "feat/x", sha: "new", title: null, createdAt: at(28) },
+      failed: true,
+      findings: [],
+      sameCommitPassed: null,
+      baseline: { number: 1, url: "u", sha: "old", createdAt: at(27) },
+      changes: ch,
+      changesProblem: null,
+      history: { runsRead: 0, from: null, to: null },
+      verdict: { kind: "unknown", title: "Can't tell", reason: "" },
+    },
+    NO_COLOURS,
+    200,
+    NOW,
+  );
+  assert.match(out, /181 commits · 300\+ files changed/);
+  assert.match(out, /Unknown · This branch was rebased or updated from another branch since that run/);
+  assert.match(out, /A lot changed between the two runs, so treat these as weak clues\./);
+});
+
+test("a short list of changes names each one", () => {
+  const ch = summariseChanges({ status: "ahead", total_commits: 1, commits: [], files: [{ filename: "package.json", status: "modified", patch: PKG_PATCH }] });
+  assert.equal(ch.rebased, false);
+  assert.equal(ch.filesCapped, false);
+  assert.deepEqual(factorLines(ch), ["@prisma/client 6.1.0 → 6.2.0 (package.json)", "left-pad removed (was 1.3.0) (package.json)", "zod added at ^3.24.0 (package.json)"]);
+});
