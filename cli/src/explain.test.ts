@@ -5,6 +5,7 @@ import { type Explained, type Finding, depChanges, explain, explainText, factorL
 import type { GitHub, Run } from "./github.ts";
 import { group } from "./check.ts";
 import { NO_COLOURS } from "./render.ts";
+import { explainFile, explainHtml } from "./explain-html.ts";
 
 const NOW = Date.parse("2026-11-30T12:00:00Z");
 const at = (day: number) => new Date(Date.UTC(2026, 10, day, 9)).toISOString();
@@ -196,4 +197,48 @@ test("a short list of changes names each one", () => {
   assert.equal(ch.rebased, false);
   assert.equal(ch.filesCapped, false);
   assert.deepEqual(factorLines(ch), ["@prisma/client 6.1.0 → 6.2.0 (package.json)", "left-pad removed (was 1.3.0) (package.json)", "zod added at ^3.24.0 (package.json)"]);
+});
+
+test("the web page puts the verdict first, then what failed, the two runs and what changed", async () => {
+  const e = await explain(fakeGitHub(), "acme/shop", 1842, { runs: 50, cache: false });
+  const page = explainHtml(e, NOW);
+  assert.equal(explainFile("acme/shop", 1842), "afterred-acme-shop-run-1842.html");
+  assert.match(page, /<h1>Run #1842<\/h1>/);
+  assert.match(page, /class="verdict not-yours"/);
+  const order = ["Probably not your change", "What failed", "Compared with", "What changed since then"].map((s) => page.indexOf(s));
+  assert.ok(order.every((i, n) => i > 0 && (n === 0 || i > order[n - 1])), "verdict, then evidence, then the baseline and changes");
+  assert.match(page, /<span class="badge history">Historical pattern<\/span><span>2 earlier commits/);
+  assert.match(page, /<b>Run #1838<\/b><span>passed · /);
+  assert.match(page, /1 commit · 2 files · 1 day/);
+  assert.match(page, /<code>@prisma\/client 6\.1\.0 → 6\.2\.0 \(package\.json\)<\/code>/);
+  assert.match(page, /href="https:\/\/github\.com\/acme\/shop\/commit\/c3c3c3c"/);
+  assert.match(page, /Content-Security-Policy" content="default-src 'none'/);
+  assert.doesNotMatch(page, /<script/);
+});
+
+test("the web page escapes log text and keeps only links to GitHub", () => {
+  const evil: Finding = {
+    jobName: "test <b>", url: "javascript:alert(1)", step: null, lines: ['<img src=x onerror="alert(1)">'], unreadable: null,
+    earlierCommits: 0, laterCommits: 0, passedOnRerun: 0, firstSeen: null,
+  };
+  const page = explainHtml(
+    {
+      repo: "acme/shop",
+      run: { id: 9, number: null, url: "https://evil.example/run", workflow: "CI", event: "push", branch: "main", sha: "a", title: "<script>x</script>", createdAt: at(28) },
+      failed: true,
+      findings: [evil],
+      sameCommitPassed: null,
+      baseline: null,
+      changes: null,
+      changesProblem: null,
+      history: { runsRead: 0, from: null, to: null },
+      verdict: verdict([evil], null, null),
+    },
+    NOW,
+  );
+  assert.doesNotMatch(page, /<img|<script|javascript:|evil\.example/);
+  assert.match(page, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/);
+  assert.match(page, /<h1>Run 9<\/h1>/, "a run with no number falls back to its id");
+  assert.match(page, /<span class="badge new">New<\/span>/);
+  assert.match(page, /nothing reliable to compare with/);
 });

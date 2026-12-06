@@ -62,7 +62,7 @@ There's nothing to install. It uses only what comes with Node.
 | `--top <n>` | How many repeat failures to list. Default 10. |
 | `--markdown` | Print a Markdown table to paste into an issue. |
 | `--json` | Print JSON, for scripts. |
-| `--html` | Save the report as a web page, like `afterred-vitejs-vite.html`, in the current folder, and open it in your browser. It shows each repeat failure on a timeline and loads nothing from the internet. |
+| `--html` | Save the report as a web page, like `afterred-vitejs-vite.html`, in the current folder, and open it in your browser. It shows each repeat failure on a timeline and loads nothing from the internet. Works with `--run` too. |
 | `--no-open` | With `--html`, save the page without opening it. |
 | `--no-cache` | Don't reuse results from earlier checks. |
 
@@ -81,7 +81,9 @@ It gives a short answer first, like *Probably not your change*, then the evidenc
 - **Compared with:** the last run of the same workflow, branch and event that passed before this one, and why it picked that run.
 - **What changed since then:** the commits in between, plus any dependency versions (from `package.json` and `requirements*.txt`), lockfiles or workflow files they changed.
 
-Each finding says how sure it is: **Confirmed**, **Historical pattern**, **Possible factor** or **Unknown**. It reads the repo's recent failures first to have something to compare with, so the first time takes as long as a normal check. Add `--json` for scripts.
+Each finding says how sure it is: **Confirmed**, **Historical pattern**, **Possible factor** or **Unknown**. It reads the repo's recent failures first to have something to compare with, so the first time takes as long as a normal check.
+
+Add `--html` to save it as a web page, like `afterred-owner-repo-run-123456789.html`, and open it in your browser. It shows the answer at the top, then each failed job, the passing run and the failed one side by side, and what changed in between. Like the report, it loads nothing from the internet. Add `--json` for scripts.
 
 ## How it works
 

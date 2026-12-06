@@ -3,7 +3,7 @@
 
 import { type Failure, type Group, type Report, check } from "./check.ts";
 import { extract, fingerprint } from "./fingerprint.ts";
-import type { Comparison, GitHub, Run } from "./github.ts";
+import type { Comparison, GitHub } from "./github.ts";
 import { type Colours, ago, cut, day, plural, tidy, wrap } from "./render.ts";
 
 /** How sure a finding is. The same four labels the app will use. */
@@ -62,9 +62,9 @@ export type Explained = {
 /** The most files GitHub's compare lists. */
 const GITHUB_FILE_CAP = 300;
 /** More commits than this between the two runs, and the changes are only weak clues. */
-const MANY_COMMITS = 20;
+export const MANY_COMMITS = 20;
 /** Longest list of possible factors before they're grouped by file. */
-const MAX_FACTORS = 8;
+export const MAX_FACTORS = 8;
 
 const LOCKFILE = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|uv\.lock|poetry\.lock|Pipfile\.lock|Cargo\.lock|go\.sum|Gemfile\.lock|composer\.lock)$/;
 const WORKFLOW = /^\.github\/(workflows|actions)\//;
@@ -184,7 +184,7 @@ export function parseRunLink(input: string): { repo: string; run: number } | nul
   return m ? { repo: `${m[1]}/${m[2]}`, run: Number(m[3]) } : null;
 }
 
-const num = (n: number | null) => (n === null ? "" : `#${n}`);
+export const num = (n: number | null) => (n === null ? "" : `#${n}`);
 
 /** Reads the repo's recent history, then explains one run against it. */
 export async function explain(
@@ -268,7 +268,7 @@ export function factorLines(ch: Changes): string[] {
 }
 
 /** A gap between two times in words, like "3 hours". */
-function gap(from: string, to: string): string {
+export function gap(from: string, to: string): string {
   const mins = Math.max(0, Math.round((new Date(to).getTime() - new Date(from).getTime()) / 60000));
   if (mins < 60) return plural(mins, "minute");
   const hours = Math.round(mins / 60);

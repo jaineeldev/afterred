@@ -11,13 +11,13 @@ import { VERSION } from "./version.ts";
 /** The file name the report is saved as, like afterred-vitejs-vite.html. */
 export const reportFile = (repo: string) => `afterred-${repo.replace(/[^\w.-]+/g, "-")}.html`;
 
-const esc = (s: string) =>
+export const esc = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
 /** Only links to GitHub are kept. Anything else becomes a dead link rather than a surprise. */
-const href = (url: string) => (/^https:\/\/github\.com\//.test(url) ? esc(url) : "#");
+export const href = (url: string) => (/^https:\/\/github\.com\//.test(url) ? esc(url) : "#");
 
-const time = (iso: string) => {
+export const time = (iso: string) => {
   const d = new Date(iso);
   return `${day(iso)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
@@ -133,6 +133,18 @@ export function html(r: Report, now = Date.now(), top = 10): string {
     }`;
   }
 
+  return shell({
+    title,
+    heading: r.repo,
+    meta: `${esc(scope(r).replace(/^a/, "A"))}${r.from ? ` · ${esc(day(r.from))} to ${esc(day(r.to!))}` : ""} · Read ${esc(plural(r.runsRead, "failed run"))} and ${esc(plural(r.jobsRead, "failed job"))}.${esc(rerunNote(r))}`,
+    main,
+    notes: notes.length ? [`Not counted: ${notes.join("; ")}.`] : [],
+    now,
+  });
+}
+
+/** The page around a report: the colours, the header and the footer. `meta` and `main` are HTML. */
+export function shell(p: { title: string; heading: string; meta: string; main: string; notes: string[]; now: number; css?: string }): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -140,8 +152,32 @@ export function html(r: Report, now = Date.now(), top = 10): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
 <meta name="referrer" content="no-referrer">
-<title>${esc(title)}</title>
-<style>
+<title>${esc(p.title)}</title>
+<style>${CSS}${p.css ?? ""}</style>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <div class="brand">${MARK}<span>After<b>Red</b></span></div>
+    <span class="tool">afterred-check ${esc(VERSION)}</span>
+  </header>
+
+  <h1>${esc(p.heading)}</h1>
+  <p class="meta">${p.meta}</p>
+  ${p.main}
+
+  <footer>
+    ${p.notes.map((n) => `<p>${esc(n)}</p>`).join("")}
+    <p>Patterns, not proof. Logs were read on this computer and nothing was sent anywhere else.</p>
+    <p>Made ${esc(time(new Date(p.now).toISOString()))} with <a href="https://github.com/jaineeldev/afterred">afterred-check</a>.</p>
+  </footer>
+</div>
+</body>
+</html>
+`;
+}
+
+const CSS = `
 :root {
   --bg: #0B0D10; --panel: #111418; --line: #1B2028; --line-2: #232A33;
   --text: #E7EAEE; --text-2: #C9CFD8; --muted: #98A2B3; --link: #60A5FA;
@@ -234,26 +270,5 @@ footer p { margin: 0 0 6px; }
   .more-note { margin-left: 30px; }
   .open { margin-left: 0; padding-left: 0; width: 100%; margin-top: 6px; }
 }
-</style>
-</head>
-<body>
-<div class="page">
-  <header class="top">
-    <div class="brand">${MARK}<span>After<b>Red</b></span></div>
-    <span class="tool">afterred-check ${esc(VERSION)}</span>
-  </header>
-
-  <h1>${esc(r.repo)}</h1>
-  <p class="meta">${esc(scope(r).replace(/^a/, "A"))}${r.from ? ` · ${esc(day(r.from))} to ${esc(day(r.to!))}` : ""} · Read ${esc(plural(r.runsRead, "failed run"))} and ${esc(plural(r.jobsRead, "failed job"))}.${esc(rerunNote(r))}</p>
-  ${main}
-
-  <footer>
-    ${notes.length ? `<p>Not counted: ${esc(notes.join("; "))}.</p>` : ""}
-    <p>Patterns, not proof. Logs were read on this computer and nothing was sent anywhere else.</p>
-    <p>Made ${esc(time(new Date(now).toISOString()))} with <a href="https://github.com/jaineeldev/afterred">afterred-check</a>.</p>
-  </footer>
-</div>
-</body>
-</html>
 `;
-}
+

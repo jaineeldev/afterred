@@ -7,6 +7,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { check } from "./check.ts";
 import { explain, explainJson, explainText, parseRunLink } from "./explain.ts";
+import { explainFile, explainHtml } from "./explain-html.ts";
 import { GitHub, GitHubError } from "./github.ts";
 import { html, reportFile } from "./html.ts";
 import { COLOURS, NO_COLOURS, headline, json, markdown, text } from "./render.ts";
@@ -26,8 +27,8 @@ Options
   --top <n>        How many repeat failures to list (default 10)
   --markdown       Print Markdown you can paste into an issue
   --json           Print JSON
-  --html           Save a report and open it in your browser
-  --no-open        With --html, save the report without opening it
+  --html           Save the report as a web page and open it
+  --no-open        With --html, save the page without opening it
   --no-cache       Don't reuse results from earlier checks
   -h, --help       Show this help
   -v, --version    Show the version
@@ -75,6 +76,14 @@ function openInBrowser(file: string): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+function save(file: string, content: string): void {
+  try {
+    writeFileSync(file, content);
+  } catch (err) {
+    fail(`couldn't save the page to ${file}: ${(err as Error).message}`);
   }
 }
 
@@ -128,7 +137,7 @@ async function main() {
     runId = parseRunLink(values.run)?.run ?? (/^\d+$/.test(values.run.trim()) ? Number(values.run.trim()) : null);
     if (runId === null) fail(`--run needs a run's number from its link, like 123456789, or the link itself`, 2);
   }
-  if (runId !== null && (values.html || values.markdown || values.branch)) fail("--html, --markdown and --branch don't work when explaining one run yet", 2);
+  if (runId !== null && (values.markdown || values.branch)) fail("--markdown and --branch don't work when explaining one run yet", 2);
   if (!repo) fail(`"${positionals[0]}" doesn't look like a repo. Use owner/repo, e.g. vitejs/vite`, 2);
 
   const token = findToken();
@@ -167,7 +176,14 @@ async function main() {
       gitHubFail(err, `couldn't find run ${runId} in ${repo}. Check the link, or whether your token can see the repo.`);
     }
     status("");
-    if (values.json) process.stdout.write(`${explainJson(explained)}\n`);
+    if (values.html) {
+      const file = resolve(explainFile(repo, runId));
+      save(file, explainHtml(explained));
+      const opening = !values["no-open"] && process.stdout.isTTY && openInBrowser(file);
+      process.stdout.write(
+        `${explained.verdict.title}. ${explained.verdict.reason}\nSaved it to ${file}\n${opening ? "Opening it in your browser…" : "Open it in your browser to see it."}\n`,
+      );
+    } else if (values.json) process.stdout.write(`${explainJson(explained)}\n`);
     else {
       const colour = process.stdout.isTTY && !process.env.NO_COLOR && process.env.TERM !== "dumb";
       process.stdout.write(explainText(explained, colour ? COLOURS : NO_COLOURS, process.stdout.columns ?? 100));
@@ -192,11 +208,7 @@ async function main() {
 
   if (values.html) {
     const file = resolve(reportFile(repo));
-    try {
-      writeFileSync(file, html(report, Date.now(), top));
-    } catch (err) {
-      fail(`couldn't save the report to ${file}: ${(err as Error).message}`);
-    }
+    save(file, html(report, Date.now(), top));
     // Only open a browser when a person is watching, not when a script runs it.
     const opening = !values["no-open"] && process.stdout.isTTY && openInBrowser(file);
     process.stdout.write(
