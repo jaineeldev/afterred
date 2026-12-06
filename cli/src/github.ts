@@ -128,6 +128,17 @@ export class GitHub {
     return failed.slice(0, limit);
   }
 
+  /** Every job of a run's latest attempt, up to 300. */
+  async jobs(repo: string, runId: number): Promise<ApiJob[]> {
+    const all: ApiJob[] = [];
+    for (let page = 1; page <= 10; page++) {
+      const { jobs } = await this.api<{ jobs: ApiJob[] }>(`/repos/${repo}/actions/runs/${runId}/jobs?filter=latest&per_page=30&page=${page}`);
+      all.push(...jobs);
+      if (jobs.length < 30) break;
+    }
+    return all;
+  }
+
   /** One run, by its id. */
   run(repo: string, id: number): Promise<Run> {
     return this.api<Run>(`/repos/${repo}/actions/runs/${id}`);

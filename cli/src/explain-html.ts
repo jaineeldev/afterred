@@ -2,7 +2,7 @@
 // frame and colours as the repo report, and the same rules: nothing is loaded from the internet,
 // everything from a log is escaped, and only links to GitHub are kept.
 
-import { type Explained, type Finding, type Label, MANY_COMMITS, MAX_FACTORS, factorLines, gap, num } from "./explain.ts";
+import { type Explained, type Finding, type Label, MANY_COMMITS, MAX_FACTORS, factorLines, gap, num, runnerText } from "./explain.ts";
 import { esc, href, shell, time } from "./html.ts";
 import { ago, cut, day, plural, tidy } from "./render.ts";
 
@@ -81,7 +81,7 @@ function changesSection(e: Explained): string {
   const b = e.baseline!;
   const r = e.run;
   let body: string;
-  if (b.sha === r.sha) body = `<p class="plain">Nothing: both runs used the same commit.</p>`;
+  if (b.sha === r.sha) body = `<p class="plain">No code changed: both runs used the same commit.</p>`;
   else if (!e.changes) body = `<p class="facts">${label("Unknown")}<span>${esc(e.changesProblem ?? "Couldn't read the changes.")}</span></p>`;
   else {
     const ch = e.changes;
@@ -108,10 +108,16 @@ function changesSection(e: Explained): string {
       : "";
     body = `${notes.join("")}${factorList}${commits}`;
   }
+  const rc = e.runner;
+  const runner = rc
+    ? `<ul class="factors runner"><li>${rc.changed ? label("Possible factor") : label("Confirmed")}<span>${
+        rc.changed ? "Runner image changed:" : "Same runner image as the passed run:"
+      }</span><code>${esc(runnerText(rc))}</code><span class="who">${esc(rc.job)}</span></li></ul>`
+    : "";
   return `
     <section>
       <header class="sh"><h2>What changed since then</h2></header>
-      ${body}
+      ${runner}${body}
     </section>`;
 }
 
@@ -225,6 +231,10 @@ section > .facts + .hint { margin-top: 8px; }
 .commits code { font-size: 12.5px; }
 .commits .msg { flex: 1; min-width: 0; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .commits .who { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.runner { margin-bottom: 14px; }
+.runner span:not(.badge) { color: var(--text-2); white-space: nowrap; }
+.runner .who { margin-left: auto; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.runner + .plain, .runner + .facts { margin-top: 0; }
 .sh + .hint, section > .hint { margin: 0 0 12px; }
 li.hint { font-size: 12.5px; }
 

@@ -43,6 +43,38 @@ export type Changes = {
 
 export type Verdict = { kind: "not-yours" | "mixed" | "new" | "unknown"; title: string; reason: string };
 
+/** A runner image, as a job's log names it, like ubuntu-24.04 version 20261122.23.1. */
+export type RunnerImage = { image: string; version: string };
+export type RunnerChange = { job: string; before: RunnerImage; after: RunnerImage; changed: boolean };
+
+/**
+ * Reads the runner image from the note at the top of a job's log:
+ *   ##[group]Runner Image
+ *   Image: ubuntu-24.04
+ *   Version: 20261122.23.1
+ * Only that group counts. "Runner Image Provisioner" has a Version line too, for something else.
+ */
+export function runnerImage(log: string): RunnerImage | null {
+  const lines = log.split("\n", 200).map((l) => l.replace(/^\S*\d{4}-\d\d-\d\dT[\d:.]+Z /, "").trim());
+  const start = lines.findIndex((l) => /^##\[group\]Runner Image$/.test(l));
+  if (start < 0) return null;
+  let image: string | null = null;
+  let version: string | null = null;
+  for (const l of lines.slice(start + 1, start + 10)) {
+    if (l.startsWith("##[endgroup]")) break;
+    image ??= l.match(/^Image: (\S+)/)?.[1] ?? null;
+    version ??= l.match(/^Version: (\S+)/)?.[1] ?? null;
+  }
+  return image && version ? { image, version } : null;
+}
+
+/** "ubuntu-24.04 20261116.376.1 → 20261122.23.1", or both names in full when the image itself changed. */
+export function runnerText(ch: RunnerChange): string {
+  const { before: b, after: a } = ch;
+  if (!ch.changed) return `${a.image} ${a.version}`;
+  return b.image === a.image ? `${a.image} ${b.version} → ${a.version}` : `${b.image} ${b.version} → ${a.image} ${a.version}`;
+}
+
 export type Explained = {
   repo: string;
   run: { id: number; number: number | null; url: string; workflow: string; event: string; branch: string; sha: string; title: string | null; createdAt: string };
@@ -55,6 +87,11 @@ export type Explained = {
   changes: Changes | null;
   /** Why there's no list of changes, when there's a baseline but the comparison didn't work. */
   changesProblem: string | null;
+  /**
+   * The runner image (the ready-made machine GitHub runs the job on) for one failed job, and for the
+   * same job in the baseline. Null when it couldn't be read, for example on self-hosted runners.
+   */
+  runner: RunnerChange | null;
   history: { runsRead: number; from: string | null; to: string | null };
   verdict: Verdict;
 };
@@ -224,8 +261,14 @@ export async function explain(
     }
   }
 
+  const runner = failed && base ? await runnerChange(gh, repo, own, base.id).catch(() => null) : null;
   const findings = failed ? findingsFor(own, history.groups, { sha: run.head_sha, createdAt: run.created_at }) : [];
   const sameCommitPassed = same ? { number: same.run_number ?? null, url: same.html_url } : null;
+  const v = failed
+    ? verdict(findings, sameCommitPassed, history.from)
+    : ({ kind: "unknown", title: "This run didn't fail", reason: `Its result was "${run.conclusion ?? "still running"}". Pick a failed run to explain.` } as Verdict);
+  // A new error on a freshly updated machine is worth saying up front, not only further down.
+  if (runner?.changed && (v.kind === "new" || v.kind === "mixed")) v.reason += " The runner image changed since the last passed run too, so check that as well.";
   return {
     repo,
     run: {
@@ -238,11 +281,26 @@ export async function explain(
     baseline: base ? { number: base.run_number ?? null, url: base.html_url, sha: base.head_sha, createdAt: base.created_at } : null,
     changes,
     changesProblem,
+    runner,
     history: { runsRead: history.runsRead, from: history.from, to: history.to },
-    verdict: failed
-      ? verdict(findings, sameCommitPassed, history.from)
-      : { kind: "unknown", title: "This run didn't fail", reason: `Its result was "${run.conclusion ?? "still running"}". Pick a failed run to explain.` },
+    verdict: v,
   };
+}
+
+/**
+ * The runner image of the run's first failed job, and of the job with the same name in the passed run.
+ * Two log downloads, so it only looks at one job. Null if either image can't be read.
+ */
+async function runnerChange(gh: GitHub, repo: string, own: Failure[], baseId: number): Promise<RunnerChange | null> {
+  const job = own.find((f) => f.extracted?.lines.length) ?? own[0];
+  if (!job) return null;
+  const twin = (await gh.jobs(repo, baseId)).find((j) => j.name === job.jobName);
+  if (!twin) return null;
+  const [afterLog, beforeLog] = await Promise.all([gh.log(repo, job.jobId), gh.log(repo, twin.id)]);
+  const after = afterLog && runnerImage(afterLog);
+  const before = beforeLog && runnerImage(beforeLog);
+  if (!after || !before) return null;
+  return { job: job.jobName, before, after, changed: before.image !== after.image || before.version !== after.version };
 }
 
 /**
@@ -334,7 +392,15 @@ export function explainText(e: Explained, c: Colours, width = 100, now = Date.no
     out.push(`  ${c.dim(b.url)}`, "");
 
     out.push(c.bold("WHAT CHANGED SINCE THEN"));
-    if (b.sha === r.sha) out.push("  Nothing: it ran on the same commit.", "");
+    if (e.runner) {
+      const job = c.dim(`(${cut(e.runner.job, 40)})`);
+      out.push(
+        e.runner.changed
+          ? `  ${label("Possible factor")} ${c.dim("·")} Runner image changed: ${runnerText(e.runner)} ${job}`
+          : `  ${label("Confirmed")} ${c.dim("·")} Same runner image as the passed run: ${runnerText(e.runner)} ${job}`,
+      );
+    }
+    if (b.sha === r.sha) out.push("  No code changed: it ran on the same commit.", "");
     else if (!e.changes) out.push(`  ${label("Unknown")} ${c.dim("·")} ${e.changesProblem ?? "Couldn't read the changes."}`, "");
     else {
       const ch = e.changes;

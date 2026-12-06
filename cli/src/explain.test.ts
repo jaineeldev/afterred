@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Failure } from "./check.ts";
-import { type Explained, type Finding, depChanges, explain, explainText, factorLines, findingsFor, parseRunLink, summariseChanges, verdict } from "./explain.ts";
+import { type Explained, type Finding, depChanges, runnerImage, runnerText, explain, explainText, factorLines, findingsFor, parseRunLink, summariseChanges, verdict } from "./explain.ts";
 import type { GitHub, Run } from "./github.ts";
 import { group } from "./check.ts";
 import { NO_COLOURS } from "./render.ts";
@@ -111,7 +111,10 @@ test("the verdict is hedged, and follows the evidence", () => {
 
 // A pretend GitHub with three failed runs of the same error, a baseline, and a dependency bump in between.
 function fakeGitHub(): GitHub {
-  const log = (lines: string[]) => ["##[group]Run npm test", "npm test", "##[endgroup]", ...lines, "##[error]Process completed with exit code 1."].join("\n");
+  // The passed run's job (id 18380) ran on last week's runner image; the failed runs on this week's.
+  const image = (version: string) => ["##[group]Runner Image Provisioner", "Version: 20261111.635", "##[endgroup]", "##[group]Runner Image", "Image: ubuntu-26.04", `Version: ${version}`, "##[endgroup]"]
+    .map((l) => `2026-11-28T09:00:00.0000000Z ${l}`);
+  const log = (lines: string[], version = "20261122.9.1") => [...image(version), "##[group]Run npm test", "npm test", "##[endgroup]", ...lines, "##[error]Process completed with exit code 1."].join("\n");
   const mk = (n: number, sha: string, day: number, extra: Partial<Run> = {}): Run => ({
     id: n, name: "CI", event: "push", head_branch: "main", head_sha: sha, run_attempt: 1, conclusion: "failure",
     created_at: at(day), html_url: `https://github.com/acme/shop/actions/runs/${n}`, workflow_id: 7, run_number: n, display_title: `Commit ${sha}`, ...extra,
@@ -121,7 +124,9 @@ function fakeGitHub(): GitHub {
   return {
     runs: async (_: string, o: { status?: string }) => (o.status === "failure" ? failed : []),
     failedJobs: async (_: string, run: Run) => [{ id: run.id * 10, name: "test (ubuntu)", conclusion: "failure", html_url: `${run.html_url}/job/${run.id * 10}` }],
-    log: async () => log(["FAIL tests/checkout.test.ts > creates order", "Error: connect ECONNRESET 127.0.0.1:5432"]),
+    log: async (_: string, job: number) =>
+      log(["FAIL tests/checkout.test.ts > creates order", "Error: connect ECONNRESET 127.0.0.1:5432"], job === 18380 ? "20261116.202.1" : "20261122.9.1"),
+    jobs: async (_: string, run: number) => [{ id: run * 10, name: "test (ubuntu)", conclusion: "success", html_url: "" }],
     run: async (_: string, n: number) => failed.find((r) => r.id === n)!,
     passedRun: async (_: string, _run: Run, filter: object) => ("sha" in filter ? null : base),
     compare: async () => ({
@@ -146,6 +151,7 @@ test("explaining a run puts the verdict first, then the evidence, the baseline a
   assert.match(out, /Run #1838: the last run of "CI" on main \(push\) that passed before this one, 1 day earlier\./);
   assert.match(out, /Possible factor · @prisma\/client 6\.1\.0 → 6\.2\.0 \(package\.json\)/);
   assert.match(out, /Possible factor · pnpm-lock\.yaml changed/);
+  assert.match(out, /Possible factor · Runner image changed: ubuntu-26\.04 20261116\.202\.1 → 20261122\.9\.1 \(test \(ubuntu\)\)/);
   assert.match(out, /Patterns, not proof/);
 });
 
@@ -180,6 +186,7 @@ test("a rebased branch and GitHub's 300-file limit are called out, and long list
       baseline: { number: 1, url: "u", sha: "old", createdAt: at(27) },
       changes: ch,
       changesProblem: null,
+      runner: null,
       history: { runsRead: 0, from: null, to: null },
       verdict: { kind: "unknown", title: "Can't tell", reason: "" },
     },
@@ -231,6 +238,7 @@ test("the web page escapes log text and keeps only links to GitHub", () => {
       baseline: null,
       changes: null,
       changesProblem: null,
+      runner: null,
       history: { runsRead: 0, from: null, to: null },
       verdict: verdict([evil], null, null),
     },
@@ -241,4 +249,34 @@ test("the web page escapes log text and keeps only links to GitHub", () => {
   assert.match(page, /<h1>Run 9<\/h1>/, "a run with no number falls back to its id");
   assert.match(page, /<span class="badge new">New<\/span>/);
   assert.match(page, /nothing reliable to compare with/);
+});
+
+test("the runner image is read from the log's own note, not the provisioner's", () => {
+  const log = [
+    "﻿2026-11-24T17:32:06.8080677Z ##[group]Runner Image Provisioner",
+    "2026-11-24T17:32:06.8081708Z Version: 20261111.635",
+    "2026-11-24T17:32:06.8083828Z ##[endgroup]",
+    "2026-11-24T17:32:06.8087393Z ##[group]Runner Image",
+    "2026-11-24T17:32:06.8087829Z Image: ubuntu-24.04",
+    "2026-11-24T17:32:06.8088379Z Version: 20261116.376.1",
+    "2026-11-24T17:32:06.8090577Z ##[endgroup]",
+  ].join("\n");
+  assert.deepEqual(runnerImage(log), { image: "ubuntu-24.04", version: "20261116.376.1" });
+  assert.equal(runnerImage("##[group]Run npm test\nnpm test"), null, "self-hosted runners have no image note");
+
+  const a = { image: "ubuntu-24.04", version: "20261122.23.1" };
+  assert.equal(runnerText({ job: "j", before: { ...a, version: "20261116.376.1" }, after: a, changed: true }), "ubuntu-24.04 20261116.376.1 → 20261122.23.1");
+  assert.equal(runnerText({ job: "j", before: { image: "ubuntu-22.04", version: "1" }, after: a, changed: true }), "ubuntu-22.04 1 → ubuntu-24.04 20261122.23.1");
+  assert.equal(runnerText({ job: "j", before: a, after: a, changed: false }), "ubuntu-24.04 20261122.23.1");
+});
+
+test("a changed runner image is found by matching the job in the passed run, and listed first", async () => {
+  const e = await explain(fakeGitHub(), "acme/shop", 1842, { runs: 50, cache: false });
+  assert.deepEqual(e.runner, {
+    job: "test (ubuntu)", changed: true,
+    before: { image: "ubuntu-26.04", version: "20261116.202.1" }, after: { image: "ubuntu-26.04", version: "20261122.9.1" },
+  });
+  assert.doesNotMatch(e.verdict.reason, /runner image/, "a repeat error doesn't need the extra note");
+  const page = explainHtml(e, NOW);
+  assert.ok(page.indexOf("Runner image changed:") < page.indexOf("@prisma/client 6.1.0"), "the runner line comes first");
 });
