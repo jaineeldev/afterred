@@ -46,6 +46,24 @@ Add `--html` and it saves the report as a page you can open in your browser. Her
 
 The same Windows test timed out on 10 different commits in 3 days, and once it passed just by re-running. If you'd pushed one of them, it probably wasn't your change.
 
+### Ask about one failed run
+
+Paste the link to a failed run instead, and it answers the question for that run: was it your change?
+
+```sh
+node src/cli.ts https://github.com/owner/repo/actions/runs/123456789 --html
+```
+
+It checks whether the same error already happened on earlier commits, finds the last run of the same workflow and branch that passed, and lists what changed in between: dependency versions, lockfiles, workflow files and the runner image GitHub used. Here's the real page for a Vite pull request run from 4 December 2026:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/afterred-check-explain-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/afterred-check-explain-light.png">
+  <img alt="afterred-check explaining Vite run #33938: Probably not your change. The Windows hmr.spec.ts timeout already happened on 4 earlier commits and went away on a re-run twice. Below it, the last passed run, #33937, two hours earlier, and what changed since: the Windows runner image was updated, plus dependency changes from 181 commits." src="assets/afterred-check-explain-light.png" width="760">
+</picture>
+
+The pull request didn't cause it: the same timeout was already failing on other commits. The runner image did change in between, so it's listed, but as a possible factor, not a cause.
+
 ## What AfterRed will do
 
 AfterRed runs **after** GitHub Actions, on your own computer. It doesn't run your tests or replace pull requests. It answers one question when a run goes red: **was it your change, or something that was already broken?**
