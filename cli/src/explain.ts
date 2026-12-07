@@ -36,6 +36,11 @@ export type Changes = {
   filesCapped: boolean;
   /** The baseline's commit isn't in this run's history: the branch was rebased or updated from elsewhere. */
   rebased: boolean;
+  /**
+   * For a pull request: commits that came in from the branch it merges into (usually main), left out so
+   * only the pull request's own changes are listed. Null when nothing was left out.
+   */
+  fromBase: { branch: string; commits: number } | null;
   deps: DepChange[];
   lockfiles: string[];
   workflows: string[];
@@ -144,10 +149,51 @@ export function summariseChanges(c: Comparison): Changes {
     files: files.length,
     filesCapped: files.length >= GITHUB_FILE_CAP,
     rebased: c.status === "diverged",
+    fromBase: null,
     deps: files.flatMap((f) => depChanges(f.filename, f.patch)),
     lockfiles: files.filter((f) => LOCKFILE.test(f.filename)).map((f) => f.filename),
     workflows: files.filter((f) => WORKFLOW.test(f.filename)).map((f) => f.filename),
   };
+}
+
+/**
+ * For a pull request run: only the pull request's own changes since the passed run, without what came
+ * in from the branch it merges into. Pure, so it can be tested.
+ *
+ * - `since`: everything between the passed run's commit and this run's.
+ * - `prNow` and `prThen`: the pull request's own commits and files (compared with its base branch) at this
+ *   run and at the passed run. Commits in `prNow` but not `prThen` are new since the passed run.
+ *
+ * Files are the ones in `since` that the pull request itself touches. If GitHub cut `since` off at 300
+ * files, the pull request's own file list is used instead, since that's the part worth showing.
+ */
+export function pullRequestChanges(since: Comparison, prNow: Comparison, prThen: Comparison | null, baseBranch: string): Changes {
+  const before = new Set((prThen?.commits ?? []).map((c) => c.sha));
+  const own = prNow.commits.filter((c) => !before.has(c.sha));
+  const prFiles = new Map((prNow.files ?? []).map((f) => [f.filename, f]));
+  const sinceFiles = since.files ?? [];
+  const files = sinceFiles.length >= GITHUB_FILE_CAP ? [...prFiles.values()] : sinceFiles.filter((f) => prFiles.has(f.filename));
+  const left = Math.max(0, since.total_commits - own.length);
+  return {
+    ...summariseChanges({ total_commits: own.length, commits: own, files }),
+    // The commits from elsewhere are left out now, so the rebase warning would no longer be true.
+    rebased: false,
+    fromBase: left ? { branch: baseBranch, commits: left } : null,
+  };
+}
+
+/** "3 commits · 5 files changed", or "3 commits in this pull request · …" when commits from main were left out. */
+export function changeCount(ch: Changes): string {
+  const files = ch.filesCapped ? `${ch.files}+ files` : plural(ch.files, "file");
+  return `${plural(ch.totalCommits, "commit")}${ch.fromBase ? " in this pull request" : ""} · ${files} changed`;
+}
+
+/** What was left out, in words. Null when nothing was. */
+export function fromBaseNote(ch: Changes): string | null {
+  const f = ch.fromBase;
+  if (!f) return null;
+  if (!ch.totalCommits) return `None of this pull request's own commits are new since that run. All ${plural(f.commits, "new commit")} came in from ${f.branch}.`;
+  return `${plural(f.commits, "more commit")} came in from ${f.branch}. They're left out, so only this pull request's own changes are listed.`;
 }
 
 /** Matches the run's own failed jobs against the history's groups. Pure, so it can be tested. */
@@ -255,9 +301,19 @@ export async function explain(
   let changesProblem: string | null = null;
   if (base && base.head_sha !== run.head_sha) {
     try {
-      changes = summariseChanges(await gh.compare(repo, base.head_sha, run.head_sha));
+      const since = await gh.compare(repo, base.head_sha, run.head_sha);
+      changes = summariseChanges(since);
+      // A pull request's branch often has main merged into it. Keep only the pull request's own changes.
+      const pr = since.total_commits > 0 ? await gh.pullRequest(repo, run).catch(() => null) : null;
+      if (pr) {
+        const [prNow, prThen] = await Promise.all([
+          gh.compare(repo, pr.base.ref, run.head_sha),
+          gh.compare(repo, pr.base.ref, base.head_sha).catch(() => null),
+        ]);
+        changes = pullRequestChanges(since, prNow, prThen, pr.base.ref);
+      }
     } catch {
-      changesProblem = "GitHub couldn't compare the two commits. This happens when one of them is on a fork.";
+      if (!changes) changesProblem = "GitHub couldn't compare the two commits. This happens when one of them is on a fork.";
     }
   }
 
@@ -404,7 +460,9 @@ export function explainText(e: Explained, c: Colours, width = 100, now = Date.no
     else if (!e.changes) out.push(`  ${label("Unknown")} ${c.dim("·")} ${e.changesProblem ?? "Couldn't read the changes."}`, "");
     else {
       const ch = e.changes;
-      out.push(c.dim(`  ${plural(ch.totalCommits, "commit")} · ${ch.filesCapped ? `${ch.files}+ files` : plural(ch.files, "file")} changed`));
+      out.push(c.dim(`  ${changeCount(ch)}`));
+      const note = fromBaseNote(ch);
+      if (note) out.push(`  ${note}`);
       if (ch.rebased) {
         out.push(`  ${label("Unknown")} ${c.dim("·")} This branch was rebased or updated from another branch since that run, so the list includes commits from elsewhere.`);
       }

@@ -2,7 +2,7 @@
 // frame and colours as the repo report, and the same rules: nothing is loaded from the internet,
 // everything from a log is escaped, and only links to GitHub are kept.
 
-import { type Explained, type Finding, type Label, MANY_COMMITS, MAX_FACTORS, factorLines, gap, num, runnerText } from "./explain.ts";
+import { type Explained, type Finding, type Label, MANY_COMMITS, MAX_FACTORS, factorLines, fromBaseNote, gap, num, runnerText } from "./explain.ts";
 import { esc, href, shell, time } from "./html.ts";
 import { ago, cut, day, plural, tidy } from "./render.ts";
 
@@ -59,6 +59,29 @@ function findingRow(f: Finding, i: number, now: number): string {
     </li>`;
 }
 
+/** Most dots drawn above the verdict. More earlier commits than this still show the real count in words. */
+const MAX_DOTS = 12;
+
+/**
+ * What sits above the verdict. When the answer rests on history (the error happened on earlier commits),
+ * it draws that history: one amber dot per earlier commit, then a red one for this run. Otherwise a small
+ * label says how sure the answer is, in the same words as the rest of the page.
+ */
+function verdictMark(e: Explained): string {
+  const earlier = Math.max(0, ...e.findings.filter((f) => !f.unreadable).map((f) => f.earlierCommits));
+  if (e.verdict.kind === "not-yours" && !e.sameCommitPassed && earlier > 0) {
+    const dots = Array.from({ length: Math.min(earlier, MAX_DOTS) }, () => `<span class="hd"></span>`).join(`<span class="hdash"></span>`);
+    const words = `${plural(earlier, "earlier commit")}, then this run`;
+    return `<div class="history" role="img" aria-label="${esc(words)}">${dots}<span class="hdash"></span><span class="hd now"></span><span class="hwords">${esc(words)}</span></div>`;
+  }
+  const [text, cls] =
+    e.verdict.kind === "not-yours" ? ["Confirmed", "pass"]
+    : e.verdict.kind === "mixed" ? ["Some seen before", "amber"]
+    : e.verdict.kind === "new" ? ["Not seen before", "red"]
+    : ["Unknown", "muted"];
+  return `<p class="kick ${cls}">Verdict · ${esc(text)}</p>`;
+}
+
 /** The two runs as a short trail: the last one that passed, the gap, then this one. Like the logo. */
 function trail(e: Explained): string {
   const b = e.baseline!;
@@ -67,6 +90,7 @@ function trail(e: Explained): string {
   const between = [
     b.sha === r.sha ? "same commit" : ch ? plural(ch.totalCommits, "commit") : null,
     ch ? (ch.filesCapped ? `${ch.files}+ files` : plural(ch.files, "file")) : null,
+    ch?.fromBase ? `+${ch.fromBase.commits} from ${ch.fromBase.branch}` : null,
     gap(b.createdAt, r.createdAt),
   ].filter(Boolean) as string[];
   return `
@@ -86,6 +110,8 @@ function changesSection(e: Explained): string {
   else {
     const ch = e.changes;
     const notes: string[] = [];
+    const note = fromBaseNote(ch);
+    if (note) notes.push(`<p class="plain note">${esc(note)}</p>`);
     if (ch.rebased) {
       notes.push(`<p class="facts">${label("Unknown")}<span>This branch was rebased or updated from another branch since that run, so the list includes commits from elsewhere.</span></p>`);
     }
@@ -127,6 +153,7 @@ export function explainHtml(e: Explained, now = Date.now()): string {
 
   parts.push(`
     <section class="verdict ${e.verdict.kind}">
+      ${verdictMark(e)}
       <p class="say">${esc(e.verdict.title)}</p>
       <p class="why">${esc(e.verdict.reason)}</p>
     </section>`);
@@ -193,12 +220,17 @@ const CSS = `
 @media (prefers-color-scheme: light) { :root { --pass: #15803D; --pass-line: #9AD8B0; --fail-line: #F3B4B4; } }
 
 .verdict { margin: 36px 0 8px; padding: 30px 0 28px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-.say { display: flex; align-items: center; gap: 14px; margin: 0 0 10px; font-size: 34px; line-height: 1.15; font-weight: 650; letter-spacing: -0.03em; }
-.say::before { content: ""; flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); }
-.verdict.not-yours .say::before { background: var(--pass); }
-.verdict.mixed .say::before { background: var(--amber); }
-.verdict.new .say::before { background: var(--red); }
-.why { margin: 0 0 0 26px; font-size: 17px; line-height: 1.5; color: var(--text-2); max-width: 54ch; }
+.say { margin: 0 0 10px; font-size: 34px; line-height: 1.15; font-weight: 650; letter-spacing: -0.03em; }
+.why { margin: 0; font-size: 17px; line-height: 1.5; color: var(--text-2); max-width: 54ch; }
+.kick { margin: 0 0 14px; font: 12px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.kick.pass { color: var(--pass); }
+.kick.amber { color: var(--amber); }
+.kick.red { color: var(--red); }
+.history { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 16px; }
+.hd { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--amber); }
+.hd.now { width: 13px; height: 13px; background: var(--red); }
+.hdash { flex: none; width: 8px; border-top: 2px solid var(--line-2); }
+.hwords { margin-left: 8px; font: 12px var(--mono); color: var(--muted); }
 
 .badge.confirmed { color: var(--pass); border-color: var(--pass-line); }
 .badge.history { color: var(--amber); border-color: var(--amber-line); }
@@ -209,6 +241,7 @@ const CSS = `
 section > .facts { margin-top: 0; }
 section > .facts + .hint { margin-top: 8px; }
 .plain { margin: 0; color: var(--text-2); font-size: 14px; }
+.plain.note { margin-bottom: 12px; }
 .meta a { white-space: nowrap; }
 
 .trail { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px; padding: 18px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
@@ -240,7 +273,6 @@ li.hint { font-size: 12.5px; }
 
 @media (max-width: 640px) {
   .say { font-size: 26px; }
-  .why { margin-left: 0; }
   .trail { grid-template-columns: 1fr; gap: 10px; }
   .gap { text-align: left; }
   .gap::before { display: none; }

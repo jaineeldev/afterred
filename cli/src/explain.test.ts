@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Failure } from "./check.ts";
-import { type Explained, type Finding, depChanges, runnerImage, runnerText, explain, explainText, factorLines, findingsFor, parseRunLink, summariseChanges, verdict } from "./explain.ts";
-import type { GitHub, Run } from "./github.ts";
+import { type Explained, type Finding, changeCount, depChanges, fromBaseNote, pullRequestChanges, runnerImage, runnerText, explain, explainText, factorLines, findingsFor, parseRunLink, summariseChanges, verdict } from "./explain.ts";
+import { GitHub, type Run } from "./github.ts";
 import { group } from "./check.ts";
 import { NO_COLOURS } from "./render.ts";
 import { explainFile, explainHtml } from "./explain-html.ts";
@@ -126,6 +126,7 @@ function fakeGitHub(): GitHub {
     failedJobs: async (_: string, run: Run) => [{ id: run.id * 10, name: "test (ubuntu)", conclusion: "failure", html_url: `${run.html_url}/job/${run.id * 10}` }],
     log: async (_: string, job: number) =>
       log(["FAIL tests/checkout.test.ts > creates order", "Error: connect ECONNRESET 127.0.0.1:5432"], job === 18380 ? "20261116.202.1" : "20261122.9.1"),
+    pullRequest: async (_: string, run: Run) => run.pull_requests?.[0] ?? null,
     jobs: async (_: string, run: number) => [{ id: run * 10, name: "test (ubuntu)", conclusion: "success", html_url: "" }],
     run: async (_: string, n: number) => failed.find((r) => r.id === n)!,
     passedRun: async (_: string, _run: Run, filter: object) => ("sha" in filter ? null : base),
@@ -212,6 +213,13 @@ test("the web page puts the verdict first, then what failed, the two runs and wh
   assert.equal(explainFile("acme/shop", 1842), "afterred-acme-shop-run-1842.html");
   assert.match(page, /<h1>Run #1842<\/h1>/);
   assert.match(page, /class="verdict not-yours"/);
+  assert.ok(page.includes('aria-label="2 earlier commits, then this run"'), "the history is drawn above the verdict");
+  assert.equal(page.split('<span class="hd"></span>').length - 1, 2, "one amber dot per earlier commit");
+  assert.ok(page.includes('<span class="hd now"></span>'), "then a red one for this run");
+  assert.ok(!page.includes('class="kick'), "no label when the dots are shown");
+
+  const confirmed = explainHtml({ ...e, sameCommitPassed: { number: 1841, url: "https://github.com/acme/shop/actions/runs/1841" } }, NOW);
+  assert.ok(confirmed.includes('<p class="kick pass">Verdict · Confirmed</p>'), "the same commit passing gets a label, not dots");
   const order = ["Probably not your change", "What failed", "Compared with", "What changed since then"].map((s) => page.indexOf(s));
   assert.ok(order.every((i, n) => i > 0 && (n === 0 || i > order[n - 1])), "verdict, then evidence, then the baseline and changes");
   assert.match(page, /<span class="badge history">Historical pattern<\/span><span>2 earlier commits/);
@@ -248,6 +256,7 @@ test("the web page escapes log text and keeps only links to GitHub", () => {
   assert.match(page, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/);
   assert.match(page, /<h1>Run 9<\/h1>/, "a run with no number falls back to its id");
   assert.match(page, /<span class="badge new">New<\/span>/);
+  assert.ok(page.includes('<p class="kick red">Verdict · Not seen before</p>'));
   assert.match(page, /nothing reliable to compare with/);
 });
 
@@ -279,4 +288,82 @@ test("a changed runner image is found by matching the job in the passed run, and
   assert.doesNotMatch(e.verdict.reason, /runner image/, "a repeat error doesn't need the extra note");
   const page = explainHtml(e, NOW);
   assert.ok(page.indexOf("Runner image changed:") < page.indexOf("@prisma/client 6.1.0"), "the runner line comes first");
+});
+
+// Commits and files for the pull request tests: "p" commits are the pull request's own, "m" ones came from main.
+const commit = (sha: string, message = `commit ${sha}`) => ({ sha, commit: { message, author: { name: "Al" } }, author: { login: "al" } });
+const file = (filename: string, patch?: string) => ({ filename, status: "modified", patch });
+
+test("a pull request's own changes are kept, and commits merged in from main are left out", () => {
+  const since = {
+    status: "ahead" as const,
+    total_commits: 5,
+    commits: [commit("m1"), commit("m2"), commit("m3"), commit("p2", "Fix the overlay button"), commit("merge", "Merge branch 'main' into feat/x")],
+    files: [file("package.json", PKG_PATCH), file("packages/vite/package.json"), file("src/overlay.ts"), file("pnpm-lock.yaml")],
+  };
+  const prNow = { total_commits: 3, commits: [commit("p1"), commit("p2", "Fix the overlay button"), commit("merge", "Merge branch 'main' into feat/x")], files: [file("src/overlay.ts"), file("package.json", PKG_PATCH)] };
+  const prThen = { total_commits: 1, commits: [commit("p1")], files: [file("src/overlay.ts")] };
+
+  const ch = pullRequestChanges(since, prNow, prThen, "main");
+  assert.equal(ch.totalCommits, 2, "p2 and the merge commit are new since the passed run; p1 was already there");
+  assert.deepEqual(ch.commits.map((c) => c.sha), ["merge", "p2"]);
+  assert.equal(ch.files, 2, "only files the pull request itself touches");
+  assert.deepEqual(ch.lockfiles, [], "the lockfile changed on main, not in the pull request");
+  assert.deepEqual(ch.fromBase, { branch: "main", commits: 3 });
+  assert.equal(changeCount(ch), "2 commits in this pull request · 2 files changed");
+  assert.equal(fromBaseNote(ch), "3 more commits came in from main. They're left out, so only this pull request's own changes are listed.");
+
+  const onlyMain = pullRequestChanges({ ...since, commits: [commit("m1")], total_commits: 1 }, prThen, prThen, "main");
+  assert.equal(onlyMain.totalCommits, 0);
+  assert.equal(fromBaseNote(onlyMain), "None of this pull request's own commits are new since that run. All 1 new commit came in from main.");
+
+  const capped = pullRequestChanges({ ...since, files: Array.from({ length: 300 }, (_, i) => file(`docs/f${i}.md`)) }, prNow, prThen, "main");
+  assert.equal(capped.files, 2, "when GitHub cut the list off at 300 files, the pull request's own files are used");
+  assert.equal(capped.filesCapped, false);
+});
+
+test("explaining a pull request run asks GitHub for the pull request's own commits, and the page says what was left out", async () => {
+  const gh = fakeGitHub() as unknown as Record<string, unknown>;
+  const run = (await (gh.run as (r: string, n: number) => Promise<Run>)("acme/shop", 1842));
+  const prRun: Run = { ...run, event: "pull_request", head_branch: "feat/x", pull_requests: [{ number: 7, base: { ref: "main" } }] };
+  const asked: string[] = [];
+  gh.run = async () => prRun;
+  gh.compare = async (_: string, base: string, head: string) => {
+    asked.push(`${base}...${head}`);
+    if (base === "main" && head === prRun.head_sha) return { total_commits: 2, commits: [commit("p1"), commit("p2", "Bump @prisma/client to 6.2.0")], files: [file("package.json", PKG_PATCH)] };
+    if (base === "main") return { total_commits: 1, commits: [commit("p1")], files: [] };
+    return { status: "ahead", total_commits: 40, commits: [commit("p2")], files: [file("package.json", PKG_PATCH), file("pnpm-lock.yaml")] };
+  };
+  const e = await explain(gh as unknown as GitHub, "acme/shop", 1842, { runs: 50, cache: false });
+  assert.deepEqual(asked.sort(), ["main...c3", "main...z9", "z9...c3"]);
+  assert.equal(e.changes?.totalCommits, 1);
+  assert.deepEqual(e.changes?.fromBase, { branch: "main", commits: 39 });
+  assert.deepEqual(e.changes?.lockfiles, []);
+
+  const out = explainText(e, NO_COLOURS, 140, NOW);
+  assert.ok(out.includes("1 commit in this pull request · 1 file changed"));
+  assert.ok(out.includes("39 more commits came in from main."));
+  assert.ok(!out.includes("weak clues"), "one commit of its own isn't a lot");
+  const page = explainHtml(e, NOW);
+  assert.ok(page.includes("1 commit · 1 file · +39 from main · 1 day"));
+  assert.ok(page.includes("39 more commits came in from main."));
+});
+
+test("a fork's pull request is found by the fork's owner and branch, since GitHub leaves it out of the run", async () => {
+  const asked: string[] = [];
+  const gh = new GitHub("test-token");
+  gh.api = (async (path: string) => {
+    asked.push(path);
+    return [{ number: 22981, base: { ref: "main" } }];
+  }) as GitHub["api"];
+  const run = {
+    id: 1, name: "CI", event: "pull_request", head_branch: "feat/overlay-copy-button", head_sha: "abc", run_attempt: 1, conclusion: "failure",
+    created_at: at(28), html_url: "", pull_requests: [], head_repository: { full_name: "someone/vite", owner: { login: "someone" } },
+  };
+  assert.deepEqual(await gh.pullRequest("vitejs/vite", run), { number: 22981, base: { ref: "main" } });
+  assert.deepEqual(asked, ["/repos/vitejs/vite/pulls?state=all&head=someone%3Afeat%2Foverlay-copy-button&per_page=1"]);
+
+  assert.deepEqual(await gh.pullRequest("vitejs/vite", { ...run, pull_requests: [{ number: 5, base: { ref: "dev" } }] }), { number: 5, base: { ref: "dev" } }, "same-repo branches use the run's own field");
+  assert.equal(await gh.pullRequest("vitejs/vite", { ...run, event: "push" }), null, "pushes aren't pull requests");
+  assert.equal(asked.length, 1, "neither of those asks GitHub");
 });

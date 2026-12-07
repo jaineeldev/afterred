@@ -15,7 +15,13 @@ export type Run = {
   run_number?: number;
   /** The commit message's first line, or the pull request's title. */
   display_title?: string;
+  /** The pull requests this run belongs to, with the branch each one merges into. Empty for forks. */
+  pull_requests?: PullRequest[];
+  /** The repo the commit came from: a fork, for pull requests from outside contributors. */
+  head_repository?: { full_name: string; owner: { login: string } } | null;
 };
+
+export type PullRequest = { number: number; base: { ref: string } };
 
 /** The parts of GitHub's compare response afterred-check reads. */
 export type Comparison = {
@@ -137,6 +143,20 @@ export class GitHub {
       if (jobs.length < 30) break;
     }
     return all;
+  }
+
+  /**
+   * The pull request a run belongs to. GitHub only fills in `pull_requests` for branches in the same repo,
+   * so for a fork it's looked up by the fork's owner and branch name instead. Null if there isn't one.
+   */
+  async pullRequest(repo: string, run: Run): Promise<PullRequest | null> {
+    if (!run.event.startsWith("pull_request")) return null;
+    if (run.pull_requests?.length) return run.pull_requests[0];
+    const owner = run.head_repository?.owner.login;
+    if (!owner) return null;
+    const q = new URLSearchParams({ state: "all", head: `${owner}:${run.head_branch}`, per_page: "1" });
+    const prs = await this.api<PullRequest[]>(`/repos/${repo}/pulls?${q}`);
+    return prs[0] ?? null;
   }
 
   /** One run, by its id. */

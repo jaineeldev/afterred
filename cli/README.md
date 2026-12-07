@@ -79,7 +79,7 @@ It gives a short answer first, like *Probably not your change*, then the evidenc
 - **What failed,** and whether each error already happened on earlier commits, or went away on a re-run.
 - **Same commit:** whether another run of the same workflow passed on this exact commit.
 - **Compared with:** the last run of the same workflow, branch and event that passed before this one, and why it picked that run.
-- **What changed since then:** the commits in between, plus any dependency versions (from `package.json` and `requirements*.txt`), lockfiles or workflow files they changed.
+- **What changed since then:** the commits in between, plus any dependency versions (from `package.json` and `requirements*.txt`), lockfiles or workflow files they changed. For a pull request, only its own commits and files are listed. Commits that came in from main (or whatever branch it merges into) are counted on one line instead, so a branch that was updated from main doesn't bury the pull request's changes under everyone else's.
 - **Runner image:** GitHub updates the machines it runs jobs on about once a week. If the failed job ran on a newer image than the same job in the passed run (say `ubuntu-24.04 20261116.376.1 → 20261122.23.1`), it's listed first, because that can break a build when no code changed. Self-hosted and third-party runners don't name their image, so they're skipped.
 
 Each finding says how sure it is: **Confirmed**, **Historical pattern**, **Possible factor** or **Unknown**. It reads the repo's recent failures first to have something to compare with, so the first time takes as long as a normal check.
