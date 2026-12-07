@@ -236,3 +236,25 @@ test("errors inside an action's own folded output are found", () => {
   `));
   assert.deepEqual(e.lines, ["Error: ERR_PNPM_BROKEN_LOCKFILE", "× The lockfile is broken: duplicate mapping key"]);
 });
+
+test("a failed test leads, ahead of shutdown errors printed before it", async () => {
+  const { testFirst } = await import("./fingerprint.ts");
+  const lines = [
+    'Error: transport was disconnected, cannot call "fetchModule"',
+    "runnerError: Error: RunnerError",
+    "FAIL serve playground/hmr-ssr/__tests__/hmr-ssr.spec.ts > hmr works correctly > accept dep",
+    "Error: Timeout waiting for console logs",
+  ];
+  assert.deepEqual(testFirst(lines), [lines[2], lines[3], lines[0], lines[1]]);
+  assert.deepEqual(testFirst(["× src/cart.test.ts > adds an item", "Error: boom"]), ["× src/cart.test.ts > adds an item", "Error: boom"]);
+  assert.deepEqual(testFirst(["Error: disk full", "FAIL to read config"]), ["Error: disk full", "FAIL to read config"], "not a test file");
+
+  const log = [
+    "##[group]Run pnpm test",
+    "pnpm test",
+    "##[endgroup]",
+    ...lines,
+    "##[error]Process completed with exit code 1.",
+  ].join("\n");
+  assert.equal(extract(log).lines[0], lines[2]);
+});

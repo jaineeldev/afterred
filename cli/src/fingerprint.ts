@@ -61,6 +61,19 @@ const looksLikeError = (line: string) => {
 };
 
 /** Finds the step that failed and the lines that best describe why. */
+/** A test runner's line for a failed test, like "FAIL playground/hmr/__tests__/hmr.spec.ts > …" or "× src/a.test.ts > …". */
+export const TEST_FAIL = /(?:^|\s)(?:FAIL|[✗×✕✖])\s+(?:\S+\s+)?\S*\.(?:spec|test)\.[cm]?[jt]sx?\b/;
+
+/**
+ * Starts the lines at the first failed test, then its own error lines, so the test leads. Errors printed
+ * before it, like Vitest's "Unhandled Errors" from shutting down (Vite's "transport was disconnected"),
+ * come last, because they show up whenever a test run breaks and say little about which test failed.
+ */
+export function testFirst(lines: string[]): string[] {
+  const k = lines.findIndex((l) => TEST_FAIL.test(l));
+  return k > 0 ? [...lines.slice(k), ...lines.slice(0, k)] : lines;
+}
+
 export function extract(raw: string): Extracted {
   const lines = cleanLines(raw);
   const stepAt: (string | null)[] = [];
@@ -113,7 +126,7 @@ export function extract(raw: string): Extracted {
     if (body(i) && looksLikeError(lines[i])) matches.push(lines[i].trim());
   }
   const found = unique(matches);
-  const why = found.filter((l) => !isVague(l));
+  const why = testFirst(found.filter((l) => !isVague(l)));
   if (why.length) return { step: stepAt[failedAt], lines: why.slice(0, MAX_LINES), source: "pattern" };
   if (vagueAnnotation) return vagueAnnotation;
   if (found.length) return { step: stepAt[failedAt], lines: found.slice(0, MAX_LINES), source: "pattern" };

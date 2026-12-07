@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { type Failure, group } from "./check.ts";
-import { headline, markdown, text } from "./render.ts";
+import { type Failure, group, markSameCommitPasses } from "./check.ts";
+import type { Run } from "./github.ts";
+import { facts, headline, markdown, text } from "./render.ts";
 
 const NOW = Date.parse("2026-11-30T12:00:00Z");
 let id = 0;
@@ -180,4 +181,101 @@ test("the HTML report shows log text as text and only links to GitHub", async ()
   assert.match(page, /2 of 3 failed runs failed with an error that also happened on another commit\./);
   assert.match(page, /Content-Security-Policy" content="default-src 'none'/);
   assert.equal(reportFile("vitejs/vite"), "afterred-vitejs-vite.html");
+});
+
+// A run for the same-commit tests. Only the fields the matching reads matter.
+const run = (runId: number, sha: string, conclusion: string, extra: Partial<Run> = {}): Run => ({
+  id: runId, name: "CI", event: "push", head_branch: "main", head_sha: sha, run_attempt: 1, conclusion,
+  created_at: "2026-11-25T09:00:00Z", html_url: "", workflow_id: 7, ...extra,
+});
+
+test("a failure whose commit also passed in another run of the same workflow and event is possibly flaky", () => {
+  const red = failure("a1", 20, TIMEOUT, { runId: 501 });
+  const prRed = failure("b2", 22, TIMEOUT, { runId: 502 });
+  const otherWorkflow = failure("c3", 24, TYPE_ERROR, { runId: 503 });
+  const rerun = failure("d4", 26, TIMEOUT, { runId: 504, passedOnRerun: true });
+  const failures = [red, prRed, otherWorkflow, rerun];
+  markSameCommitPasses(
+    failures,
+    [run(501, "a1", "failure"), run(502, "b2", "failure", { event: "pull_request" }), run(503, "c3", "failure")],
+    [
+      run(601, "a1", "success"), // same workflow, event and commit: counts
+      run(602, "b2", "success"), // a push of the pull request's commit isn't the same code as the pull request run
+      run(603, "c3", "success", { workflow_id: 8, name: "Docs" }), // another workflow passing proves nothing
+      run(504, "d4", "success", { run_attempt: 2 }), // its own re-run is already counted as passedOnRerun
+    ],
+  );
+  assert.deepEqual(failures.map((f) => f.passedSameCommit ?? false), [true, false, false, false]);
+
+  const r = group("acme/shop", null, failures, 3, 1);
+  const timeout = r.groups.find((g) => g.lines === TIMEOUT || g.lines[0] === TIMEOUT[0])!;
+  assert.equal(timeout.kind, "flaky");
+  assert.equal(timeout.passedSameCommit, 1);
+  assert.equal(timeout.passedOnRerun, 1);
+  assert.ok(facts(timeout, NOW).includes("same commit passed 1×"));
+  assert.match(markdown(r, NOW), /Passed with no code change/);
+
+  const once = group("acme/shop", null, [failure("e5", 27, TYPE_ERROR, { passedSameCommit: true })], 1);
+  assert.equal(once.groups[0].kind, "flaky", "one commit is enough when that commit also passed");
+});
+
+test("the HTML report gives test failures a plain title and sorts repeats by whether they're still failing", async () => {
+  const { html, titleOf, signals, perDay, runSplit } = await import("./html.ts");
+  const HMR = ["FAIL serve-bundled playground/hmr/__tests__/hmr.spec.ts > acceptExports > accepts itself", "Error: Timeout waiting for browser logs"];
+  const win = { jobName: "Build&Test: node-26, windows-latest" };
+  const r = group("acme/shop", null, [
+    failure("a1", 25, HMR, win),
+    failure("b2", 26, HMR, { ...win, jobName: "Build&Test: node-24, windows-latest" }),
+    failure("b2", 26, HMR, { ...win, passedOnRerun: true }),
+    failure("c3", 20, TYPE_ERROR),
+    failure("d4", 21, TYPE_ERROR),
+    failure("e5", 29, ["Error: disk full"]),
+  ], 5);
+  const [hmr, types] = r.groups;
+
+  const t = titleOf(hmr);
+  assert.equal(t.file, "playground/hmr/__tests__/hmr.spec.ts");
+  assert.equal(t.name, "accepts itself");
+  assert.deepEqual(t.lines, ["Error: Timeout waiting for browser logs"]);
+  // Not a test: titled by the step, with every line shown.
+  assert.deepEqual(titleOf(types), { file: null, name: "Step: npm test", lines: TYPE_ERROR });
+
+  assert.deepEqual(signals(hmr), ["all on windows-latest", "2 jobs"]);
+  assert.deepEqual(signals(types), ["test"], "one job: its name already says enough");
+
+  const days = perDay(hmr, Date.parse(r.from!), Date.parse(r.to!));
+  assert.equal(days.length, 10);
+  assert.equal(days[5].n, 1);
+  assert.equal(days[6].n, 2, "a failed run and a re-run on the 26th");
+  assert.equal(days[6].noChange, true);
+
+  // hmr's runs are possibly flaky, the type error's keep coming back, the disk one happened once.
+  assert.deepEqual(runSplit(r), { flaky: 2, recurring: 2, once: 1 });
+
+  const page = html(r, Date.parse("2026-11-26T20:00:00Z"));
+  assert.ok(page.indexOf("Still failing") < page.indexOf("Quiet"), "still failing comes first");
+  assert.match(page, /<code>playground\/hmr\/__tests__\/hmr\.spec\.ts<\/code> › accepts itself/);
+  assert.match(page, /href="https:\/\/github\.com\/acme\/shop\/commit\/a1"/);
+  assert.match(page, new RegExp(`fp <code>${hmr.fp}</code>`));
+  assert.match(page, /failed, passed on re-run/);
+
+  const later = html(r, Date.parse("2026-12-20T00:00:00Z"));
+  assert.ok(!later.includes("Still failing"));
+  assert.match(later, /None of these failed in the last 24 hours\./);
+});
+
+test("the HTML report links repeats of the same test that failed with different errors", async () => {
+  const { html, sameTest } = await import("./html.ts");
+  const TEST = "FAIL playground/hmr/__tests__/hmr.spec.ts > accepts itself";
+  const r = group("acme/shop", null, [
+    failure("a1", 25, [TEST, "Error: Timeout waiting for browser logs"]),
+    failure("b2", 26, [TEST, "Error: Timeout waiting for browser logs"]),
+    failure("c3", 27, [TEST, 'Error: transport was disconnected, cannot call "fetchModule"']),
+    failure("d4", 28, [TEST, 'Error: transport was disconnected, cannot call "fetchModule"']),
+  ], 4);
+  const [a, b] = r.groups;
+  assert.deepEqual(sameTest(r.groups, a), [b]);
+  const page = html(r, NOW);
+  assert.match(page, new RegExp(`id="fp-${b.fp}"`));
+  assert.match(page, new RegExp(`same test, other error: <a href="#fp-${b.fp}">fp <code>${b.fp}</code></a>`));
 });

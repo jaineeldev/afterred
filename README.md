@@ -41,10 +41,10 @@ Add `--html` and it saves the report as a page you can open in your browser. Her
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/afterred-check-report-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="assets/afterred-check-report-light.png">
-  <img alt="afterred-check report for vitejs/vite: 15 of 25 failed runs (60%) failed with an error that also happened on another commit. The top repeat is a Windows hmr.spec.ts test that timed out waiting for browser logs on 10 commits and passed on a re-run once, shown as a timeline of red dots with one purple dot." src="assets/afterred-check-report-light.png" width="760">
+  <img alt="afterred-check report for vitejs/vite: 16 of 25 failed runs (64%) failed with an error that also happened on another commit. A bar splits the failed runs into 10 possibly flaky, 6 that keep coming back and 9 on one commit only. Under Still failing, the top repeat is a Windows hmr.spec.ts test that timed out waiting for browser logs on 11 commits and passed with no code change once, with its error, the commit it first appeared on and a chart of failures per day." src="assets/afterred-check-report-light.png" width="760">
 </picture>
 
-The same Windows test timed out on 10 different commits in 3 days, and once it passed just by re-running. If you'd pushed one of them, it probably wasn't your change.
+The same Windows test timed out on 11 different commits in 3 days, and once it passed just by re-running. If you'd pushed one of them, it probably wasn't your change.
 
 ### Ask about one failed run
 

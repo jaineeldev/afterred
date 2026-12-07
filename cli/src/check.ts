@@ -19,6 +19,8 @@ export type Failure = {
   url: string;
   /** This attempt failed, and the next attempt of the same run passed with no code change. */
   passedOnRerun: boolean;
+  /** Another run of the same workflow and event passed on this exact commit, so the code alone doesn't explain it. */
+  passedSameCommit?: boolean;
   /** What the log says went wrong, or null when GitHub no longer has the log. */
   extracted: Extracted | null;
 };
@@ -33,9 +35,14 @@ export type Group = {
   commits: number;
   runs: number;
   passedOnRerun: number;
+  /** Failed runs whose commit also passed in another run of the same workflow and event. */
+  passedSameCommit: number;
   firstSeen: string;
   lastSeen: string;
-  /** flaky: passed on re-run at least once. recurring: failed on more than one commit. once: one commit only. */
+  /**
+   * flaky: passed with no code change at least once (on a re-run, or in another run on the same commit).
+   * recurring: failed on more than one commit. once: one commit only.
+   */
   kind: "flaky" | "recurring" | "once";
 };
 
@@ -77,6 +84,7 @@ export function group(repo: string, branch: string | null, failures: Failure[], 
     const latest = sorted[sorted.length - 1];
     const commits = new Set(fs.map((f) => f.headSha)).size;
     const passedOnRerun = new Set(fs.filter((f) => f.passedOnRerun).map((f) => f.runId)).size;
+    const passedSameCommit = new Set(fs.filter((f) => f.passedSameCommit).map((f) => f.runId)).size;
     return {
       fp,
       lines: latest.extracted!.lines,
@@ -85,9 +93,10 @@ export function group(repo: string, branch: string | null, failures: Failure[], 
       commits,
       runs: new Set(fs.map((f) => f.runId)).size,
       passedOnRerun,
+      passedSameCommit,
       firstSeen: sorted[0].createdAt,
       lastSeen: latest.createdAt,
-      kind: passedOnRerun > 0 ? "flaky" : commits > 1 ? "recurring" : "once",
+      kind: passedOnRerun + passedSameCommit > 0 ? "flaky" : commits > 1 ? "recurring" : "once",
     };
   });
 
@@ -144,6 +153,24 @@ const MAX_RERUNS = 40;
  */
 export function rerunsToRead(passed: Run[], max: number): Run[] {
   return passed.filter((r) => r.conclusion === "success" && r.run_attempt > 1).slice(0, max);
+}
+
+/**
+ * Marks failures whose commit also passed in another run of the same workflow and event: same code,
+ * one red and one green. The event has to match, because a pull request run tests the pull request
+ * merged with its base branch, which isn't the same code as a push of that commit. Pure, so it can be tested.
+ */
+export function markSameCommitPasses(failures: Failure[], failed: Run[], passed: Run[]): void {
+  const key = (r: Run) => `${r.workflow_id ?? r.name}|${r.event}|${r.head_sha}`;
+  const passedBy = new Map<string, Set<number>>();
+  for (const r of passed) if (r.conclusion === "success") passedBy.set(key(r), (passedBy.get(key(r)) ?? new Set()).add(r.id));
+  const failedKey = new Map(failed.map((r) => [r.id, key(r)]));
+  for (const f of failures) {
+    const k = failedKey.get(f.runId);
+    const ids = k ? passedBy.get(k) : undefined;
+    // A run that passed on its own re-run is already counted as passedOnRerun, so another run is needed.
+    if (ids && [...ids].some((id) => id !== f.runId)) f.passedSameCommit = true;
+  }
 }
 
 /** The creation time of the oldest run, or null for none. */
@@ -204,6 +231,7 @@ export async function check(gh: GitHub, repo: string, opts: CheckOptions): Promi
   });
 
   if (opts.cache) saveCache(repo, cache);
+  markSameCommitPasses(failures, failed, passed);
   return group(repo, opts.branch, failures, failed.length, reruns.length);
 }
 
@@ -224,7 +252,7 @@ export function cacheDir(): string {
 }
 
 // Bump when extraction changes, so old cached results aren't mixed with new ones.
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
 const cacheFile = (repo: string) => join(cacheDir(), `${repo.replace("/", "__")}.v${CACHE_VERSION}.json`);
 
 function loadCache(repo: string): Map<number, Extracted> {

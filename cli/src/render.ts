@@ -83,6 +83,7 @@ export function headline(r: Report, withPercent = true): string {
 export function facts(g: Group, now: number): string[] {
   const out = [plural(g.commits, "commit"), plural(g.runs, "run")];
   if (g.passedOnRerun) out.push(`passed on re-run ${g.passedOnRerun}×`);
+  if (g.passedSameCommit) out.push(`same commit passed ${g.passedSameCommit}×`);
   out.push(`last ${ago(g.lastSeen, now)}`);
   if (g.firstSeen !== g.lastSeen) out.push(`first ${ago(g.firstSeen, now)}`);
   return out;
@@ -154,10 +155,10 @@ export function markdown(r: Report, now = Date.now(), top = 10): string {
   out.push(`${plural(r.runsRead, "failed run")} on ${scope(r)}, ${day(r.from!)} to ${day(r.to!)}.${rerunNote(r)} ${r.runsWithError ? `**${headline(r)}**` : ""}`, "");
   const repeat = r.groups.filter((g) => g.kind !== "once").slice(0, top);
   if (repeat.length) {
-    out.push(`| | Error | Commits | Passed on re-run | Last seen |`, `|---|---|---|---|---|`);
+    out.push(`| | Error | Commits | Passed with no code change | Last seen |`, `|---|---|---|---|---|`);
     repeat.forEach((g, i) => {
       const latest = g.failures[g.failures.length - 1];
-      out.push(`| ${i + 1} | \`${esc(cut(tidy(g.lines[0]), 120))}\` | ${g.commits} | ${g.passedOnRerun || "–"} | [${ago(g.lastSeen, now)}](${latest.url}) |`);
+      out.push(`| ${i + 1} | \`${esc(cut(tidy(g.lines[0]), 120))}\` | ${g.commits} | ${g.passedOnRerun + g.passedSameCommit || "–"} | [${ago(g.lastSeen, now)}](${latest.url}) |`);
     });
     out.push("");
   }
