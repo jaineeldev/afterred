@@ -2,7 +2,7 @@
 // frame and colours as the repo report, and the same rules: nothing is loaded from the internet,
 // everything from a log is escaped, and only links to GitHub are kept.
 
-import { type Explained, type Finding, type Label, MANY_COMMITS, MAX_FACTORS, factorLines, fromBaseNote, gap, num, runnerText } from "./explain.ts";
+import { type Explained, type Finding, type Label, MANY_COMMITS, MAX_FACTORS, factorLines, fromBaseNote, gap, num, runnerText, sameTestNote } from "./explain.ts";
 import { esc, href, shell, time } from "./html.ts";
 import { ago, cut, day, plural, tidy } from "./render.ts";
 
@@ -25,7 +25,7 @@ function findingRow(f: Finding, i: number, now: number): string {
   const n = `<span class="num">${String(i + 1).padStart(2, "0")}</span>`;
   const open = `<a class="open" href="${href(f.url)}">Job log ↗</a>`;
   if (f.unreadable) {
-    const why = f.unreadable === "missing" ? "GitHub no longer has this log." : "No error of its own. It usually failed because another job did.";
+    const why = f.unreadable === "missing" ? "GitHub no longer has this log." : f.unreadable === "knock-on" ? "A file from another job or workflow was missing (\"Artifact not found\"), so that job probably failed first." : "No error of its own. It usually failed because another job did.";
     return `
     <li class="row">${n}
       <div class="body">
@@ -54,6 +54,7 @@ function findingRow(f: Finding, i: number, now: number): string {
         <p class="err">${esc(tidy(f.lines[0]))}</p>
         ${f.lines[1] ? `<p class="err more">${esc(tidy(f.lines[1]))}</p>` : ""}
         <p class="facts">${status}</p>
+        ${f.sameTestCommits ? `<p class="same-test">${esc(sameTestNote(f.sameTestCommits))}</p>` : ""}
         <p class="where">${where.join(sep)}${open}</p>
       </div>
     </li>`;
@@ -239,6 +240,7 @@ const CSS = `
 .badge.new { color: var(--fail); border-color: var(--fail-line); }
 .rows { border-top: 1px solid var(--line); }
 section > .facts { margin-top: 0; }
+.row .same-test { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); }
 section > .facts + .hint { margin-top: 8px; }
 .plain { margin: 0; color: var(--text-2); font-size: 14px; }
 .plain.note { margin-bottom: 12px; }

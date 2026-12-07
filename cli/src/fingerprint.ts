@@ -228,7 +228,26 @@ const STATUS_ROW = /^\|?\s*[^|]+\|\s*(?:success|failure|skipped|cancelled|neutra
  * up as a problem that keeps coming back.
  */
 export const hasError = (e: Extracted | null): boolean =>
-  !!e && e.lines.length > 0 && !(e.source === "tail" && e.lines.every((l) => isVague(l) || STATUS_ROW.test(l.trim())));
+  !!e &&
+  e.lines.length > 0 &&
+  !knockOn(e) &&
+  !(e.source === "tail" && e.lines.every((l) => isVague(l) || STATUS_ROW.test(l.trim())));
+
+/** "Artifact not found" and similar: a file another job or workflow should have uploaded wasn't there. */
+const MISSING_ARTIFACT = [
+  /\bArtifact not found\b/i,
+  /Unable to find any artifacts\b/i,
+  /\bno artifacts? (?:were )?found\b/i,
+  /No files were found with the provided path\b.*No artifacts will be uploaded/i, // an upload with nothing to upload
+];
+
+/**
+ * A job that failed only because a file from another job or workflow was missing. That job usually
+ * failed first, so this one is a knock-on failure, not a problem of its own: re-running the first one
+ * "fixes" it. These aren't matched, so they don't show up as repeats or as possibly flaky.
+ */
+export const knockOn = (e: Extracted | null): boolean =>
+  !!e && e.lines.length > 0 && e.lines.every((l) => MISSING_ARTIFACT.some((p) => p.test(l)));
 
 /**
  * Playwright lists a job's failed tests one per line ("1) [Firefox] › a.spec.ts:21:5 › suite › test"),

@@ -6,7 +6,7 @@
 
 import type { Failure, Group, Report } from "./check.ts";
 import { PLAYWRIGHT_TEST } from "./fingerprint.ts";
-import { ago, day, headline, plural, rerunNote, scope, tidy } from "./render.ts";
+import { ago, day, headline, otherRuns, plural, rerunNote, scope, tidy } from "./render.ts";
 import { VERSION } from "./version.ts";
 
 /** The file name the report is saved as, like afterred-vitejs-vite.html. */
@@ -42,20 +42,26 @@ export function occurrences(g: Group): Failure[] {
  * test file and the test's own name, and the error line below it is shown on its own. Anything else
  * is titled by the step that failed, or the job, and all its lines are shown.
  */
+/** The test a failure's first line names ("FAIL a.test.ts > suite > name", or a Playwright test), if any. */
+export function testOf(lines: string[]): { file: string; name: string } | null {
+  const first = tidy(lines[0] ?? "");
+  const test = /^(?:FAIL|[✗×✕✖])\s+(?:\S+\s+)?(\S*?([\w.-]+\.(?:spec|test)\.[cm]?[jt]sx?))\s+>\s+(.+)$/.exec(first);
+  if (test) return { file: test[1], name: test[3].split(/\s+>\s+/).pop()!.trim() };
+  const pw = PLAYWRIGHT_TEST.exec(first.trim());
+  if (pw) return { file: pw[1], name: pw[2].split(/\s+›\s+/).pop()!.trim() };
+  return null;
+}
+
 export function titleOf(g: Group): { file: string | null; name: string; lines: string[] } {
   const lines = g.lines.map(tidy);
-  const test = /^(?:FAIL|[✗×✕✖])\s+(?:\S+\s+)?(\S*?([\w.-]+\.(?:spec|test)\.[cm]?[jt]sx?))\s+>\s+(.+)$/.exec(lines[0]);
-  if (test) {
-    const name = test[3].split(/\s+>\s+/).pop()!.trim();
-    return { file: test[1], name, lines: lines.slice(1) };
-  }
-  // Playwright lists failed tests with no error under them. The first is the one this repeat is matched
-  // on; the others failed in the same job.
+  const t = testOf(lines);
+  // Playwright lists failed tests with no error under them; any others failed in the same job.
   const pw = lines.map((l) => PLAYWRIGHT_TEST.exec(l.trim()));
-  if (pw[0] && pw.every(Boolean)) {
+  if (t && pw[0] && pw.every(Boolean)) {
     const name = (m: RegExpExecArray) => m[2].split(/\s+›\s+/).pop()!.trim();
-    return { file: pw[0][1], name: name(pw[0]), lines: pw.slice(1).map((m) => `Also failed in that job: ${m![1]} › ${name(m!)}`) };
+    return { ...t, lines: pw.slice(1).map((m) => `Also failed in that job: ${m![1]} › ${name(m!)}`) };
   }
+  if (t) return { ...t, lines: lines.slice(1) };
   const step = g.step?.replace(/@[0-9a-f]{40}\b/, "");
   return { file: null, name: step ? `Step: ${step}` : g.failures[g.failures.length - 1].jobName, lines };
 }
@@ -214,6 +220,7 @@ export function html(r: Report, now = Date.now(), top = 10): string {
   const quiet = repeat.filter((g) => !isLive(g));
   const notes: string[] = [];
   if (r.silent.length) notes.push(`${plural(r.silent.length, "job")} failed without an error line AfterRed could find (usually a summary or gate job)`);
+  if (r.knockOn.length) notes.push(`${plural(r.knockOn.length, "job")} failed only because a file another job should have made wasn't there ("Artifact not found"), usually because that job failed first`);
   if (r.missing) notes.push(`${plural(r.missing, "log")} GitHub no longer has`);
 
   const list = (gs: Group[]) => `<ol class="items">${gs.map((g) => item(r, g, from, to, now, new Set(repeat))).join("")}</ol>`;
@@ -226,7 +233,8 @@ export function html(r: Report, now = Date.now(), top = 10): string {
   } else {
     main = `
     <section class="summary">
-      <p class="claim">${esc(headline(r))}</p>
+      <p class="claim">${esc(headline(r))}</p>${otherRuns(r) ? `
+      <p class="claim-note">${esc(otherRuns(r))}</p>` : ""}
       ${r.runsWithError ? `<div class="bar" role="img" aria-label="${esc(`${split.flaky} possibly flaky, ${split.recurring} keep coming back, ${split.once} one commit only`)}">${bar(split.flaky, "nc")}${bar(split.recurring, "rc")}${bar(split.once, "on")}</div>
       <p class="legend"><span><i class="sq nc"></i>${split.flaky} possibly flaky</span><span><i class="sq rc"></i>${split.recurring} keep coming back</span><span><i class="sq on"></i>${split.once} one commit only</span>${live.length ? `<span class="right"><i class="dt"></i>${plural(live.length, "repeat")} failed in the last day</span>` : ""}</p>
       <p class="explain">Runs are counted once, by the strongest sign: <b>possibly flaky</b> means its error has gone away with no code change at least once (on a re-run, or in another run of the same commit); <b>keeps coming back</b> means the same error on more than one commit; <b>one commit only</b> is the most likely to be caused by that commit.</p>` : ""}
@@ -268,6 +276,7 @@ export function html(r: Report, now = Date.now(), top = 10): string {
 const REPORT_CSS = `
 .summary { margin: 32px 0 8px; padding: 24px 0 22px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .summary .claim { margin: 0; font-size: 19px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.4; max-width: 60ch; }
+.summary .claim-note { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); max-width: 70ch; }
 .bar { display: flex; gap: 3px; height: 8px; margin: 16px 0 12px; }
 .bar span { border-radius: 2px; }
 .bar .nc, .sq.nc { background: var(--purple); } .bar .rc, .sq.rc { background: var(--amber); } .bar .on, .sq.on { background: var(--line-2); }

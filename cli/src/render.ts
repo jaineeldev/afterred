@@ -80,6 +80,14 @@ export function headline(r: Report, withPercent = true): string {
   return `${r.runsSeenBefore} of ${plural(n, "failed run")}${percent} failed with an error that also happened on another commit.${few}`;
 }
 
+/** Why the headline counts fewer runs than were read, when it does. */
+export function otherRuns(r: Report): string {
+  const k = r.runsRead - r.runsWithError;
+  if (k <= 0 || !r.runsWithError) return "";
+  const which = k === 1 ? "The other failed run" : `The other ${k} failed runs`;
+  return `${which} had no error of ${k === 1 ? "its" : "their"} own to match: only summary jobs, knock-on failures or logs GitHub no longer has.`;
+}
+
 export function facts(g: Group, now: number): string[] {
   const out = [plural(g.commits, "commit"), plural(g.runs, "run")];
   if (g.passedOnRerun) out.push(`passed on re-run ${g.passedOnRerun}×`);
@@ -103,7 +111,7 @@ export function text(r: Report, c: Colours = NO_COLOURS, width = 100, now = Date
   }
 
   out.push(c.dim(`Read ${plural(r.runsRead, "failed run")} and ${plural(r.jobsRead, "failed job")}, ${day(r.from!)} to ${day(r.to!)}.${rerunNote(r)}`), "");
-  if (r.runsWithError) out.push(c.bold(headline(r)), "");
+  if (r.runsWithError) out.push(c.bold(headline(r)), ...(otherRuns(r) ? [c.dim(otherRuns(r))] : []), "");
 
   const repeat = r.groups.filter((g) => g.kind !== "once");
   const once = r.groups.filter((g) => g.kind === "once");
@@ -142,6 +150,7 @@ export function text(r: Report, c: Colours = NO_COLOURS, width = 100, now = Date
 
   const notes: string[] = [];
   if (r.silent.length) notes.push(`${plural(r.silent.length, "job")} failed without an error line AfterRed could find (usually a summary or gate job)`);
+  if (r.knockOn.length) notes.push(`${plural(r.knockOn.length, "job")} failed only because a file another job should have made wasn't there ("Artifact not found"), usually because that job failed first`);
   if (r.missing) notes.push(`${plural(r.missing, "log")} GitHub no longer has`);
   if (notes.length) out.push(c.dim(`Not counted: ${notes.join("; ")}.`));
   out.push(c.dim("Patterns, not proof. Logs were read on this computer and nothing was sent anywhere else."), "");
@@ -152,7 +161,7 @@ export function markdown(r: Report, now = Date.now(), top = 10): string {
   const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/`/g, "'");
   const out: string[] = [`## AfterRed check: ${r.repo}`, ""];
   if (!r.jobsRead) return [...out, "No failed runs found.", ""].join("\n");
-  out.push(`${plural(r.runsRead, "failed run")} on ${scope(r)}, ${day(r.from!)} to ${day(r.to!)}.${rerunNote(r)} ${r.runsWithError ? `**${headline(r)}**` : ""}`, "");
+  out.push(`${plural(r.runsRead, "failed run")} on ${scope(r)}, ${day(r.from!)} to ${day(r.to!)}.${rerunNote(r)} ${r.runsWithError ? `**${headline(r)}** ${otherRuns(r)}`.trim() : ""}`, "");
   const repeat = r.groups.filter((g) => g.kind !== "once").slice(0, top);
   if (repeat.length) {
     out.push(`| | Error | Commits | Passed with no code change | Last seen |`, `|---|---|---|---|---|`);
@@ -175,6 +184,7 @@ export function json(r: Report): string {
         failures: failures.map(({ extracted, ...f }) => f),
       })),
       silent: r.silent.map(({ extracted, ...f }) => f),
+      knockOn: r.knockOn.map(({ extracted, ...f }) => f),
     },
     null,
     2,

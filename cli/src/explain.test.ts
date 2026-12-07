@@ -367,3 +367,37 @@ test("a fork's pull request is found by the fork's owner and branch, since GitHu
   assert.equal(await gh.pullRequest("vitejs/vite", { ...run, event: "push" }), null, "pushes aren't pull requests");
   assert.equal(asked.length, 1, "neither of those asks GitHub");
 });
+
+test("a run that only failed on a missing artifact is called a knock-on failure", () => {
+  const f = { jobName: "Report results", url: "", step: "download", lines: ["Artifact not found for name: html-report"], unreadable: "knock-on" as const, earlierCommits: 0, laterCommits: 0, passedOnRerun: 0, firstSeen: null };
+  const v = verdict([f], null, null);
+  assert.equal(v.title, "Probably a knock-on failure");
+  assert.equal(v.kind, "unknown");
+});
+
+test("the same test failing in another setup is shown, but not counted as the same error", () => {
+  const snap = (setup: string, err: string) => [`FAIL test/src/snapshot.test.ts > restart > ${setup} > ignores unused relations`, err];
+  const past = [
+    failure("a1", 20, snap("mongodb v1", "Error: query failed at pg.js:1")),
+    failure("b2", 22, snap("postgres v2", "Error: query failed at node_modules/pg.js:1")),
+    failure("d4", 24, snap("mongodb v2", "Error: query failed at pg.js:1")),
+  ];
+  const mine = [failure("c3", 27, snap("mongodb v2", "Error: query failed at pg.js:1"))];
+  const r = group("acme/shop", null, [...past, ...mine], 4);
+  const [f] = findingsFor(mine, r.groups, { sha: "c3", createdAt: at(27) });
+  assert.equal(f.earlierCommits, 1, "only d4 has the same setup and error");
+  assert.equal(f.sameTestCommits, 2, "a1 and b2 failed the same test in another setup");
+});
+
+test("the same-test line shows on the run page and in the terminal", async () => {
+  const e = await explain(fakeGitHub(), "acme/shop", 1842, { runs: 50, cache: false });
+  e.findings[0].sameTestCommits = 3;
+  assert.match(explainText(e, NO_COLOURS, 110, NOW), /The same test also failed on 3 more earlier commits with a different error or in another setup./);
+  assert.match(explainHtml(e, NOW), /class="same-test">The same test also failed on 3 more earlier commits/);
+});
+
+test("the knock-on verdict mentions a same-commit pass", () => {
+  const f = { jobName: "Report results", url: "", step: "download", lines: [], unreadable: "knock-on" as const, earlierCommits: 0, laterCommits: 0, passedOnRerun: 0, firstSeen: null };
+  const v = verdict([f], { number: 12824, url: "https://github.com/acme/shop/actions/runs/12824" }, null);
+  assert.match(v.reason, /The same commit passed in run #12824/);
+});

@@ -2,9 +2,10 @@
 // since then. This is a test of the desktop app's main screen (the PRD's P5 and P7), in the terminal.
 
 import { type Failure, type Group, type Report, check } from "./check.ts";
-import { extract, fingerprint, hasError, split } from "./fingerprint.ts";
+import { extract, fingerprint, hasError, knockOn, split } from "./fingerprint.ts";
 import type { Comparison, GitHub } from "./github.ts";
 import { type Colours, ago, cut, day, plural, tidy, wrap } from "./render.ts";
+import { testOf } from "./html.ts";
 
 /** How sure a finding is. The same four labels the app will use. */
 export type Label = "Confirmed" | "Historical pattern" | "Possible factor" | "Unknown";
@@ -16,7 +17,7 @@ export type Finding = {
   step: string | null;
   lines: string[];
   /** No error found: the log is gone, or the job only failed because another one did. */
-  unreadable: "missing" | "silent" | null;
+  unreadable: "missing" | "silent" | "knock-on" | null;
   /** Other commits where the same error happened before this run, and after it. */
   earlierCommits: number;
   laterCommits: number;
@@ -24,6 +25,11 @@ export type Finding = {
   passedOnRerun: number;
   /** The first time the error was seen on another commit, if it was. */
   firstSeen: string | null;
+  /**
+   * More earlier commits where the same test failed with a different error or in another setup (like
+   * another database or storage version). Not counted as the same error, but worth knowing.
+   */
+  sameTestCommits?: number;
 };
 
 export type DepChange = { name: string; from: string | null; to: string | null; file: string };
@@ -196,6 +202,10 @@ export function fromBaseNote(ch: Changes): string | null {
   return `${plural(f.commits, "more commit")} came in from ${f.branch}. They're left out, so only this pull request's own changes are listed.`;
 }
 
+/** The line about the same test failing in other ways, shown under a finding. */
+export const sameTestNote = (n: number) =>
+  `The same test also failed on ${plural(n, "more earlier commit")} with a different error or in another setup.`;
+
 /** Matches the run's own failed jobs against the history's groups. Pure, so it can be tested. */
 export function findingsFor(own: Failure[], groups: Group[], run: { sha: string; createdAt: string }): Finding[] {
   const byFp = new Map(groups.map((g) => [g.fp, g]));
@@ -203,12 +213,20 @@ export function findingsFor(own: Failure[], groups: Group[], run: { sha: string;
   return parts.map((f) => {
     const base = { jobName: f.jobName, url: f.url, step: f.extracted?.step ?? null, lines: f.extracted?.lines ?? [] };
     if (!hasError(f.extracted)) {
-      return { ...base, unreadable: f.extracted ? "silent" : "missing", earlierCommits: 0, laterCommits: 0, passedOnRerun: 0, firstSeen: null };
+      return { ...base, unreadable: !f.extracted ? "missing" : knockOn(f.extracted) ? "knock-on" : "silent", earlierCommits: 0, laterCommits: 0, passedOnRerun: 0, firstSeen: null };
     }
     const g = byFp.get(fingerprint(f.extracted!));
     const others = (g?.failures ?? []).filter((x) => x.headSha !== run.sha);
     const earlier = others.filter((x) => x.createdAt < run.createdAt);
     const later = others.filter((x) => x.createdAt >= run.createdAt);
+    const test = testOf(f.extracted!.lines);
+    const counted = new Set([run.sha, ...earlier.map((x) => x.headSha)]);
+    const sameTest = test
+      ? groups
+          .filter((o) => o !== g && testOf(o.lines)?.file === test.file && testOf(o.lines)?.name === test.name)
+          .flatMap((o) => o.failures)
+          .filter((x) => x.createdAt < run.createdAt && !counted.has(x.headSha))
+      : [];
     return {
       ...base,
       unreadable: null,
@@ -216,6 +234,7 @@ export function findingsFor(own: Failure[], groups: Group[], run: { sha: string;
       laterCommits: new Set(later.map((x) => x.headSha)).size,
       passedOnRerun: new Set((g?.failures ?? []).filter((x) => x.passedOnRerun).map((x) => x.runId)).size,
       firstSeen: others[0]?.createdAt ?? null,
+      sameTestCommits: new Set(sameTest.map((x) => x.headSha)).size,
     };
   });
 }
@@ -223,6 +242,13 @@ export function findingsFor(own: Failure[], groups: Group[], run: { sha: string;
 /** The answer at the top. Plain rules, always hedged, and never a cause it can't show. */
 export function verdict(findings: Finding[], sameCommitPassed: Explained["sameCommitPassed"], historyFrom: string | null): Verdict {
   const readable = findings.filter((f) => !f.unreadable);
+  if (!readable.length && findings.some((f) => f.unreadable === "knock-on")) {
+    return {
+      kind: "unknown",
+      title: "Probably a knock-on failure",
+      reason: `This run failed because a file from another job or workflow wasn't there ("Artifact not found"). Look at the run that should have made it: it probably failed first.${sameCommitPassed ? ` The same commit passed in run ${num(sameCommitPassed.number)}, so the code alone doesn't explain it.` : ""}`,
+    };
+  }
   if (!readable.length) {
     return { kind: "unknown", title: "Can't tell", reason: "No error was found in this run's logs, so there's nothing to compare." };
   }
@@ -282,7 +308,7 @@ export async function explain(
   const history: Report = await check(gh, repo, { runs: opts.runs, jobs: 3, branch: null, cache: opts.cache, onProgress: opts.onProgress });
 
   // The run's own failed jobs are usually in the history already. If it's older than that, read them now.
-  let own = [...history.groups.flatMap((g) => g.failures), ...history.silent].filter((f) => f.runId === run.id && !f.passedOnRerun);
+  let own = [...history.groups.flatMap((g) => g.failures), ...history.silent, ...history.knockOn].filter((f) => f.runId === run.id && !f.passedOnRerun);
   if (failed && !own.length) {
     const jobs = await gh.failedJobs(repo, run, run.run_attempt, 3);
     own = await Promise.all(
@@ -411,7 +437,7 @@ export function explainText(e: Explained, c: Colours, width = 100, now = Date.no
     e.findings.forEach((f, i) => {
       if (f.unreadable) {
         out.push(` ${c.bold(String(i + 1).padStart(2))}  ${f.jobName}`);
-        out.push(`     ${label("Unknown")} ${c.dim("·")} ${f.unreadable === "missing" ? "GitHub no longer has this log" : "no error of its own (usually waiting on another job)"}`, "");
+        out.push(`     ${label("Unknown")} ${c.dim("·")} ${f.unreadable === "missing" ? "GitHub no longer has this log" : f.unreadable === "knock-on" ? "a file from another job was missing, so that job probably failed first" : "no error of its own (usually waiting on another job)"}`, "");
         return;
       }
       const [first, more] = wrap(tidy(f.lines[0]), w);
@@ -428,6 +454,7 @@ export function explainText(e: Explained, c: Colours, width = 100, now = Date.no
       } else {
         out.push(`     ${c.red("New")} ${c.dim("·")} not seen on any other commit`);
       }
+      if (f.sameTestCommits) out.push(`     ${c.dim(sameTestNote(f.sameTestCommits))}`);
       const step = f.step?.replace(/@[0-9a-f]{40}\b/, "");
       out.push(`     ${c.dim([step ? `in "${cut(step, 50)}"` : "", cut(f.jobName, 50)].filter(Boolean).join(" · "))}`);
       out.push(`     ${c.dim(f.url)}`, "");

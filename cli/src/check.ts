@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type Extracted, extract, fingerprint, hasError, split } from "./fingerprint.ts";
+import { type Extracted, extract, fingerprint, hasError, knockOn, split } from "./fingerprint.ts";
 import type { GitHub, Run } from "./github.ts";
 
 export type Failure = {
@@ -59,6 +59,8 @@ export type Report = {
   groups: Group[];
   /** Jobs that failed without an error of their own, usually summary jobs waiting on others. */
   silent: Failure[];
+  /** Jobs that failed only because a file from another job was missing ("Artifact not found"). */
+  knockOn: Failure[];
   /** Jobs whose log GitHub no longer has. */
   missing: number;
   /** Failed runs with at least one readable error. */
@@ -73,7 +75,8 @@ export function group(repo: string, branch: string | null, failures: Failure[], 
   const readable = failures
     .filter((f) => hasError(f.extracted))
     .flatMap((f) => split(f.extracted!).map((e) => (e === f.extracted ? f : { ...f, extracted: e })));
-  const silent = failures.filter((f) => f.extracted && !hasError(f.extracted));
+  const knockOns = failures.filter((f) => knockOn(f.extracted));
+  const silent = failures.filter((f) => f.extracted && !hasError(f.extracted) && !knockOn(f.extracted));
   const missing = failures.filter((f) => !f.extracted).length;
 
   const byFp = new Map<string, Failure[]>();
@@ -127,6 +130,7 @@ export function group(repo: string, branch: string | null, failures: Failure[], 
     to: dates[dates.length - 1] ?? null,
     groups,
     silent,
+    knockOn: knockOns,
     missing,
     runsWithError: runs.size,
     runsSeenBefore,

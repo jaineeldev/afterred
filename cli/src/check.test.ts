@@ -324,3 +324,31 @@ test("escaped JSON errors are shown as real lines, and long ones are shortened",
   assert.equal(many[10], "… 5 more lines in the job log");
   assert.equal(readable(["Error: plain"]), "Error: plain", "normal lines are left alone");
 });
+
+test("knock-on failures (a missing artifact) aren't matched, and are counted on their own", async () => {
+  const missing = (name: string) => ({ extracted: { step: "actions/download-artifact@v4", lines: [`Unable to download artifact(s): Artifact not found for name: ${name}`], source: "annotation" as const } });
+  const empty = { extracted: { step: "actions/upload-artifact@v4", lines: ["No files were found with the provided path: playwright-report. No artifacts will be uploaded."], source: "annotation" as const } };
+  const r = group("acme/shop", null, [
+    failure("a1", 25, [], { ...missing("html-report"), passedOnRerun: true }),
+    failure("b2", 26, [], missing("html-report")),
+    failure("c3", 27, [], empty),
+    failure("d4", 28, [], empty),
+    failure("e5", 28, TYPE_ERROR),
+  ], 5);
+  assert.equal(r.groups.length, 1, "only the real error is matched");
+  assert.equal(r.knockOn.length, 4);
+  assert.equal(r.silent.length, 0);
+  assert.match(text(r, undefined, 100, NOW), /4 jobs failed only because a file another job should have made wasn't there/);
+});
+
+test("the headline says why it counts fewer runs than were read", async () => {
+  const { otherRuns } = await import("./render.ts");
+  const { html } = await import("./html.ts");
+  const missing = { extracted: { step: "download", lines: ["Unable to download artifact(s): Artifact not found for name: report"], source: "annotation" as const } };
+  const r = group("acme/shop", null, [failure("a1", 25, TYPE_ERROR), failure("b2", 26, TYPE_ERROR), failure("c3", 27, [], missing), failure("d4", 28, [], missing)], 4);
+  assert.equal(r.runsWithError, 2);
+  assert.equal(otherRuns(r), "The other 2 failed runs had no error of their own to match: only summary jobs, knock-on failures or logs GitHub no longer has.");
+  assert.match(text(r, undefined, 100, NOW), /The other 2 failed runs/);
+  assert.match(html(r, NOW), /class="claim-note">The other 2 failed runs/);
+  assert.equal(otherRuns(group("acme/shop", null, [failure("a1", 25, TYPE_ERROR)], 1)), "", "nothing to say when every run counted");
+});
