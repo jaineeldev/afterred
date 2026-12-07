@@ -258,3 +258,24 @@ test("a failed test leads, ahead of shutdown errors printed before it", async ()
   ].join("\n");
   assert.equal(extract(log).lines[0], lines[2]);
 });
+
+test("retry markers and deprecation warnings make way for the real error", () => {
+  const log = (body: string[]) => ["##[group]Run pnpm test", "pnpm test", "##[endgroup]", ...body, "##[error]Process completed with exit code 1."].join("\n");
+
+  const retried = extract(log([
+    "FAIL   serve-bundled  playground/hmr/__tests__/hmr.spec.ts > accepts itself",
+    "     run 3: FAIL",
+    "     run 2: FAIL",
+    "Error: Timeout waiting for browser logs",
+  ]));
+  assert.deepEqual(retried.lines, ["FAIL   serve-bundled  playground/hmr/__tests__/hmr.spec.ts > accepts itself", "Error: Timeout waiting for browser logs"]);
+
+  const deprecated = extract(log([
+    "`server.hmr.protocol` is deprecated. Use `server.ws.*` instead.",
+    "Error: Failed to get bundle state",
+  ]));
+  assert.deepEqual(deprecated.lines, ["Error: Failed to get bundle state"]);
+
+  // When a deprecation is all there is, it's still shown rather than nothing.
+  assert.match(extract(log(["DeprecationWarning: Buffer() is deprecated", "Error: DeprecationWarning treated as error"])).lines.join(" "), /Deprecation/);
+});

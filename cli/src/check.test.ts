@@ -237,6 +237,10 @@ test("the HTML report gives test failures a plain title and sorts repeats by whe
   assert.equal(t.file, "playground/hmr/__tests__/hmr.spec.ts");
   assert.equal(t.name, "accepts itself");
   assert.deepEqual(t.lines, ["Error: Timeout waiting for browser logs"]);
+  // A test line with nothing under it gets a note, not the title repeated as the error.
+  const bare = group("acme/shop", null, [failure("x1", 25, [HMR[0]]), failure("x2", 26, [HMR[0]])], 2);
+  assert.deepEqual(titleOf(bare.groups[0]).lines, []);
+  assert.match(html(bare, NOW), /The log has no error line under this test\./);
   // Not a test: titled by the step, with every line shown.
   assert.deepEqual(titleOf(types), { file: null, name: "Step: npm test", lines: TYPE_ERROR });
 

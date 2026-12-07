@@ -46,7 +46,7 @@ export function titleOf(g: Group): { file: string | null; name: string; lines: s
   const test = /^(?:FAIL|[✗×✕✖])\s+(?:\S+\s+)?(\S*?([\w.-]+\.(?:spec|test)\.[cm]?[jt]sx?))\s+>\s+(.+)$/.exec(lines[0]);
   if (test) {
     const name = test[3].split(/\s+>\s+/).pop()!.trim();
-    return { file: test[1], name, lines: lines.length > 1 ? lines.slice(1) : lines };
+    return { file: test[1], name, lines: lines.slice(1) };
   }
   const step = g.step?.replace(/@[0-9a-f]{40}\b/, "");
   return { file: null, name: step ? `Step: ${step}` : g.failures[g.failures.length - 1].jobName, lines };
@@ -155,7 +155,7 @@ function item(r: Report, g: Group, from: number, to: number, now: number, shown:
     <li class="item ${g.kind}" id="fp-${esc(g.fp)}">
       <div class="main">
         <p class="title"><span class="mark-sq"></span><span>${t.file ? `<code>${esc(t.file)}</code> › ` : ""}${esc(t.name)}</span></p>
-        <pre class="err">${esc(t.lines.join("\n"))}</pre>
+        ${t.lines.length ? `<pre class="err">${esc(t.lines.join("\n"))}</pre>` :`<p class="err-none">The log has no error line under this test. Open a job log to see more.</p>`}
         <p class="facts">${facts.map(esc).join(`<span class="sep">·</span>`)}</p>
         <p class="tags">${tags.map((x) => `<span>${x}</span>`).join("")}</p>
       </div>
@@ -261,6 +261,7 @@ const REPORT_CSS = `
 .mark-sq { flex: none; width: 8px; height: 8px; border-radius: 2px; margin-right: 10px; background: var(--amber); }
 .item.flaky .mark-sq { background: var(--purple); }
 .item .err { margin: 8px 0 0 18px; padding: 6px 10px; border-left: 2px solid var(--fail); font: 12.5px/1.5 var(--mono); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.err-none { margin: 8px 0 0 18px; font-size: 12.5px; color: var(--muted); }
 .item .facts { margin: 10px 0 0 18px; font-size: 12.5px; color: var(--text-2); }
 .item .facts .sep { margin: 0 6px; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0 18px; }

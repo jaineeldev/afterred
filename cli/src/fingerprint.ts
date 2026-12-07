@@ -41,6 +41,8 @@ const ERROR_PATTERNS: RegExp[] = [
 const NOISE: RegExp[] = [
   /^(?:Compiling|Downloaded|Downloading|Checking|Fresh|Installed|Installing|Resolved|Prepared|Building|Updating|Locking|Adding)\s/,
   /^(?:SKIP|PASS|START|SLOW|RETRY)\b/,
+  // Vitest's retry markers under a failed test ("run 2: FAIL"). They say it was retried, not why it failed.
+  /^run \d+: (?:FAIL|PASS)$/,
   /^-{2,}\s*\w+\s*-{2,}$/,
 ];
 
@@ -172,6 +174,9 @@ const MAX_FINGERPRINT_CHARS = 300;
 
 // Lines that only say a command failed, not why. Checked after normalising.
 const VAGUE: RegExp[] = [
+  // Deprecation warnings are printed on every run, failing or not, so they rarely say why this one failed.
+  /\bis deprecated\b/i,
+  /DeprecationWarning/,
   /\bexited \(<n>\)$/, // pnpm: command (…) … exited (1)
   /\bexit(?:ed)? (?:with )?(?:code|status) <n>/i,
   /ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL/,
