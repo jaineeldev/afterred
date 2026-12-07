@@ -5,6 +5,7 @@
 // contain anything.
 
 import type { Failure, Group, Report } from "./check.ts";
+import { PLAYWRIGHT_TEST } from "./fingerprint.ts";
 import { ago, day, headline, plural, rerunNote, scope, tidy } from "./render.ts";
 import { VERSION } from "./version.ts";
 
@@ -48,8 +49,30 @@ export function titleOf(g: Group): { file: string | null; name: string; lines: s
     const name = test[3].split(/\s+>\s+/).pop()!.trim();
     return { file: test[1], name, lines: lines.slice(1) };
   }
+  // Playwright lists failed tests with no error under them. The first is the one this repeat is matched
+  // on; the others failed in the same job.
+  const pw = lines.map((l) => PLAYWRIGHT_TEST.exec(l.trim()));
+  if (pw[0] && pw.every(Boolean)) {
+    const name = (m: RegExpExecArray) => m[2].split(/\s+›\s+/).pop()!.trim();
+    return { file: pw[0][1], name: name(pw[0]), lines: pw.slice(1).map((m) => `Also failed in that job: ${m![1]} › ${name(m!)}`) };
+  }
   const step = g.step?.replace(/@[0-9a-f]{40}\b/, "");
   return { file: null, name: step ? `Step: ${step}` : g.failures[g.failures.length - 1].jobName, lines };
+}
+
+const MAX_SHOWN_LINES = 10;
+const MAX_LINE = 240;
+
+/**
+ * Error lines as they're shown on the page. Some tools print a whole error as one line of escaped JSON,
+ * with "\n" where the line breaks should be, so those are turned back into breaks. Very long lines are
+ * shortened and only the first few lines are shown; the job log has the rest.
+ */
+export function readable(lines: string[]): string {
+  const out = lines.flatMap((l) => (/\\n/.test(l) ? l.replace(/\\"/g, '"').split(/\\n/) : [l])).filter((l) => l.trim());
+  const cut = out.slice(0, MAX_SHOWN_LINES).map((l) => (l.length > MAX_LINE ? `${l.slice(0, MAX_LINE - 1)}…` : l));
+  if (out.length > MAX_SHOWN_LINES) cut.push(`… ${plural(out.length - MAX_SHOWN_LINES, "more line")} in the job log`);
+  return cut.join("\n");
 }
 
 /** What the jobs a repeat failed in have in common: one runner OS, one job, the step. */
@@ -155,7 +178,8 @@ function item(r: Report, g: Group, from: number, to: number, now: number, shown:
     <li class="item ${g.kind}" id="fp-${esc(g.fp)}">
       <div class="main">
         <p class="title"><span class="mark-sq"></span><span>${t.file ? `<code>${esc(t.file)}</code> › ` : ""}${esc(t.name)}</span></p>
-        ${t.lines.length ? `<pre class="err">${esc(t.lines.join("\n"))}</pre>` :`<p class="err-none">The log has no error line under this test. Open a job log to see more.</p>`}
+        ${t.lines.length ? `<pre class="err">${esc(readable(t.lines))}</pre>` :`<p class="err-none">The log has no error line under this test. Open a job log to see more.</p>`}
+        ${g.failures.every((f) => f.extracted?.source === "tail") ? `<p class="err-none">No line here looks like an error. These are the last lines the step printed, so check a job log before trusting this one.</p>` : ""}
         <p class="facts">${facts.map(esc).join(`<span class="sep">·</span>`)}</p>
         <p class="tags">${tags.map((x) => `<span>${x}</span>`).join("")}</p>
       </div>
@@ -189,7 +213,7 @@ export function html(r: Report, now = Date.now(), top = 10): string {
   const live = repeat.filter(isLive);
   const quiet = repeat.filter((g) => !isLive(g));
   const notes: string[] = [];
-  if (r.silent.length) notes.push(`${plural(r.silent.length, "job")} failed without an error of its own (usually a summary job waiting on others)`);
+  if (r.silent.length) notes.push(`${plural(r.silent.length, "job")} failed without an error line AfterRed could find (usually a summary or gate job)`);
   if (r.missing) notes.push(`${plural(r.missing, "log")} GitHub no longer has`);
 
   const list = (gs: Group[]) => `<ol class="items">${gs.map((g) => item(r, g, from, to, now, new Set(repeat))).join("")}</ol>`;

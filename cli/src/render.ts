@@ -141,7 +141,7 @@ export function text(r: Report, c: Colours = NO_COLOURS, width = 100, now = Date
   }
 
   const notes: string[] = [];
-  if (r.silent.length) notes.push(`${plural(r.silent.length, "job")} failed without an error of its own (usually a summary job waiting on others)`);
+  if (r.silent.length) notes.push(`${plural(r.silent.length, "job")} failed without an error line AfterRed could find (usually a summary or gate job)`);
   if (r.missing) notes.push(`${plural(r.missing, "log")} GitHub no longer has`);
   if (notes.length) out.push(c.dim(`Not counted: ${notes.join("; ")}.`));
   out.push(c.dim("Patterns, not proof. Logs were read on this computer and nothing was sent anywhere else."), "");

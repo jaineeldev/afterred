@@ -4,7 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type Extracted, extract, fingerprint } from "./fingerprint.ts";
+import { type Extracted, extract, fingerprint, hasError, split } from "./fingerprint.ts";
 import type { GitHub, Run } from "./github.ts";
 
 export type Failure = {
@@ -69,8 +69,11 @@ export type Report = {
 
 /** Groups failures by fingerprint. Pure, so it can be tested without GitHub. */
 export function group(repo: string, branch: string | null, failures: Failure[], runsRead: number, rerunsRead = 0): Report {
-  const readable = failures.filter((f) => f.extracted && f.extracted.lines.length);
-  const silent = failures.filter((f) => f.extracted && !f.extracted.lines.length);
+  // A job with several Playwright tests counts once per test, so each can match on its own.
+  const readable = failures
+    .filter((f) => hasError(f.extracted))
+    .flatMap((f) => split(f.extracted!).map((e) => (e === f.extracted ? f : { ...f, extracted: e })));
+  const silent = failures.filter((f) => f.extracted && !hasError(f.extracted));
   const missing = failures.filter((f) => !f.extracted).length;
 
   const byFp = new Map<string, Failure[]>();
@@ -252,7 +255,7 @@ export function cacheDir(): string {
 }
 
 // Bump when extraction changes, so old cached results aren't mixed with new ones.
-const CACHE_VERSION = 4;
+const CACHE_VERSION = 5;
 const cacheFile = (repo: string) => join(cacheDir(), `${repo.replace("/", "__")}.v${CACHE_VERSION}.json`);
 
 function loadCache(repo: string): Map<number, Extracted> {

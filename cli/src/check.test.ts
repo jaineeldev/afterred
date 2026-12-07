@@ -283,3 +283,44 @@ test("the HTML report links repeats of the same test that failed with different 
   assert.match(page, new RegExp(`id="fp-${b.fp}"`));
   assert.match(page, new RegExp(`same test, other error: <a href="#fp-${b.fp}">fp <code>${b.fp}</code></a>`));
 });
+
+test("Playwright tests group across browsers, and summary tables don't count as repeats", async () => {
+  const { titleOf, html } = await import("./html.ts");
+  const pw = (project: string) => [
+    `1) [${project}] › playwright/e2e/crypto/invisible-crypto.spec.ts:21:5 › Invisible cryptography › Messages fail to decrypt`,
+    `2) [${project}] › playwright/e2e/read-receipts/read-receipts.spec.ts:40:9 › Read receipts › Considers room read`,
+  ];
+  const r = group("acme/shop", null, [failure("a1", 25, pw("Pinecone")), failure("b2", 26, pw("Dendrite")), failure("c3", 27, pw("Firefox").slice(0, 1))], 3);
+  // One group per test, whatever the project or its place in the list.
+  assert.deepEqual(r.groups.map((g) => g.commits), [3, 2]);
+  assert.equal(r.jobsRead, 3, "still three jobs");
+  assert.equal(r.runsSeenBefore, 3);
+  const t = titleOf(r.groups[0]);
+  assert.equal(t.file, "playwright/e2e/crypto/invisible-crypto.spec.ts");
+  assert.equal(t.name, "Messages fail to decrypt");
+
+  const table = { extracted: { step: "{", lines: ["| typescript | success |", "| licenses | success |", "| image | success |"], source: "tail" as const } };
+  const gate = { extracted: { step: "gate", lines: ["check-lint: failure"], source: "tail" as const } };
+  const s = group("acme/shop", null, [failure("a1", 25, [], table), failure("b2", 26, [], table), failure("c3", 27, [], gate), failure("d4", 28, [], gate)], 4);
+  assert.equal(s.groups.length, 0);
+  assert.equal(s.silent.length, 4, "counted as jobs with no error of their own");
+
+  // Real last lines still match, with a note that they aren't an error line.
+  const late = { extracted: { step: "wait", lines: ["Preview tarball for abc was not published within 30m"], source: "tail" as const } };
+  const l = group("acme/shop", null, [failure("a1", 25, [], late), failure("b2", 26, [], late)], 2);
+  assert.equal(l.groups.length, 1);
+  assert.match(html(l, NOW), /No line here looks like an error\./);
+});
+
+test("escaped JSON errors are shown as real lines, and long ones are shortened", async () => {
+  const { readable } = await import("./html.ts");
+  assert.equal(readable(['error: failed {"stack":"Error: boom\\n    at run (a.ts:1:1)\\n    at main (b.ts:2:2)"}']),
+    'error: failed {"stack":"Error: boom\n    at run (a.ts:1:1)\n    at main (b.ts:2:2)"}');
+  const long = readable(["x".repeat(500)]);
+  assert.equal(long.length, 240);
+  assert.ok(long.endsWith("…"));
+  const many = readable([Array.from({ length: 15 }, (_, i) => `line ${i}`).join("\\n")]).split("\n");
+  assert.equal(many.length, 11);
+  assert.equal(many[10], "… 5 more lines in the job log");
+  assert.equal(readable(["Error: plain"]), "Error: plain", "normal lines are left alone");
+});

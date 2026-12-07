@@ -186,6 +186,10 @@ const VAGUE: RegExp[] = [
   /^ERROR: Unexpected exit code/i,
   /^[\w-]+: failure$/, // a summary job listing which job failed
   /^(?:❯|at) .*node_modules\//, // stack frames inside a tool, not the code being tested
+  // A test runner's timeout says nothing about which test, so different tests would all look alike.
+  // The line naming the test ("FAIL a.test.ts > name") is the one to match on.
+  /^(?:Error: )?(?:Test|Hook) timed out in <dur>\.?/,
+  /^Exceeded timeout of <dur> for a (?:test|hook)/,
 ];
 
 /**
@@ -207,10 +211,46 @@ export function isVague(line: string): boolean {
  * it when the lines are vague. The same specific error in two steps (a test shard, then the coverage
  * merge that reads its results) is one problem, but "exited (1)" in two steps usually isn't.
  */
+/**
+ * Playwright's list of failed tests, like "1) [Firefox] › e2e/read-receipts.spec.ts:200:5 › Read receipts › …".
+ * The number and the project (browser or server) in front change from job to job for the same test.
+ */
+export const PLAYWRIGHT_TEST = /^\d+\)\s+(?:\[[^\]]+\]\s+›\s+)?(\S+?\.(?:spec|test)\.[cm]?[jt]sx?):\d+(?::\d+)?\s+›\s+(.+)$/;
+
+/** A row of a results table that a summary or gate job prints, like "| typescript | success |". */
+const STATUS_ROW = /^\|?\s*[^|]+\|\s*(?:success|failure|skipped|cancelled|neutral|passed|failed)\s*\|?$/i;
+
+/**
+ * Whether a job's lines describe an error. "tail" lines are only the last things a step printed, used
+ * when nothing looked like an error. They can be real ("Preview tarball … was not published within 30m"),
+ * but when they're only a summary job's status table or lines like "check-lint: failure", the job
+ * failed because another one did. Those count like jobs with no error of their own, so they don't show
+ * up as a problem that keeps coming back.
+ */
+export const hasError = (e: Extracted | null): boolean =>
+  !!e && e.lines.length > 0 && !(e.source === "tail" && e.lines.every((l) => isVague(l) || STATUS_ROW.test(l.trim())));
+
+/**
+ * Playwright lists a job's failed tests one per line ("1) [Firefox] › a.spec.ts:21:5 › suite › test"),
+ * with no error under them. Each is its own problem, so a flaky test is matched wherever it comes in
+ * the list. Anything else stays as one.
+ */
+export function split(e: Extracted): Extracted[] {
+  if (e.lines.length < 2 || !e.lines.every((l) => PLAYWRIGHT_TEST.test(l.trim()))) return [e];
+  return e.lines.map((l) => ({ ...e, lines: [l] }));
+}
+
+/** The lines that identify the problem. A Playwright test is matched on its file and name, whatever the project or place in the list. */
+function identity(e: Extracted): string[] {
+  const tests = e.lines.map((l) => PLAYWRIGHT_TEST.exec(l.trim()));
+  if (tests[0] && tests.every(Boolean)) return [`${tests[0][1]} › ${tests[0][2]}`];
+  return e.lines;
+}
+
 export function fingerprint(e: Extracted): string {
   // Very long lines often end in a dump (response headers, request IDs) that changes every run, so only
   // the start of each line counts.
-  const parts = [specific(e) ? "*" : normalise(e.step ?? ""), ...e.lines.map((l) => normalise(l).slice(0, MAX_FINGERPRINT_CHARS))];
+  const parts = [specific(e) ? "*" : normalise(e.step ?? ""), ...identity(e).map((l) => normalise(l).slice(0, MAX_FINGERPRINT_CHARS))];
   return createHash("sha1").update(parts.join("\n")).digest("hex").slice(0, 12);
 }
 

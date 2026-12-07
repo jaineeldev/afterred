@@ -2,7 +2,7 @@
 // since then. This is a test of the desktop app's main screen (the PRD's P5 and P7), in the terminal.
 
 import { type Failure, type Group, type Report, check } from "./check.ts";
-import { extract, fingerprint } from "./fingerprint.ts";
+import { extract, fingerprint, hasError, split } from "./fingerprint.ts";
 import type { Comparison, GitHub } from "./github.ts";
 import { type Colours, ago, cut, day, plural, tidy, wrap } from "./render.ts";
 
@@ -199,12 +199,13 @@ export function fromBaseNote(ch: Changes): string | null {
 /** Matches the run's own failed jobs against the history's groups. Pure, so it can be tested. */
 export function findingsFor(own: Failure[], groups: Group[], run: { sha: string; createdAt: string }): Finding[] {
   const byFp = new Map(groups.map((g) => [g.fp, g]));
-  return own.map((f) => {
+  const parts = own.flatMap((f) => (hasError(f.extracted) ? split(f.extracted!).map((e) => ({ ...f, extracted: e })) : [f]));
+  return parts.map((f) => {
     const base = { jobName: f.jobName, url: f.url, step: f.extracted?.step ?? null, lines: f.extracted?.lines ?? [] };
-    if (!f.extracted || !f.extracted.lines.length) {
+    if (!hasError(f.extracted)) {
       return { ...base, unreadable: f.extracted ? "silent" : "missing", earlierCommits: 0, laterCommits: 0, passedOnRerun: 0, firstSeen: null };
     }
-    const g = byFp.get(fingerprint(f.extracted));
+    const g = byFp.get(fingerprint(f.extracted!));
     const others = (g?.failures ?? []).filter((x) => x.headSha !== run.sha);
     const earlier = others.filter((x) => x.createdAt < run.createdAt);
     const later = others.filter((x) => x.createdAt >= run.createdAt);
@@ -348,7 +349,7 @@ export async function explain(
  * Two log downloads, so it only looks at one job. Null if either image can't be read.
  */
 async function runnerChange(gh: GitHub, repo: string, own: Failure[], baseId: number): Promise<RunnerChange | null> {
-  const job = own.find((f) => f.extracted?.lines.length) ?? own[0];
+  const job = own.find((f) => hasError(f.extracted)) ?? own[0];
   if (!job) return null;
   const twin = (await gh.jobs(repo, baseId)).find((j) => j.name === job.jobName);
   if (!twin) return null;

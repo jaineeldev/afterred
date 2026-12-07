@@ -279,3 +279,22 @@ test("retry markers and deprecation warnings make way for the real error", () =>
   // When a deprecation is all there is, it's still shown rather than nothing.
   assert.match(extract(log(["DeprecationWarning: Buffer() is deprecated", "Error: DeprecationWarning treated as error"])).lines.join(" "), /Deprecation/);
 });
+
+test("a test runner's timeout gives way to the line naming the test", () => {
+  const run = (name: string) =>
+    extract(
+      log(`
+        ##[group]Run pnpm test
+        ##[endgroup]
+         FAIL  test/src/${name}.test.ts > replication > ${name} works
+        Error: Test timed out in 5000ms.
+        ##[error]Error: Test timed out in 5000ms.
+        ##[error]Process completed with exit code 1.
+      `),
+    );
+  const a = run("snapshot_recovery");
+  const b = run("schema_changes");
+  assert.equal(a.lines[0], "FAIL  test/src/snapshot_recovery.test.ts > replication > snapshot_recovery works");
+  assert.notEqual(fingerprint(a), fingerprint(b), "two different tests that both timed out");
+  assert.equal(fingerprint(a), fingerprint(run("snapshot_recovery")));
+});
