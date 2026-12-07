@@ -89,6 +89,11 @@ export class GitHub {
     }
   }
 
+  /** The repo's default branch, like main. */
+  async defaultBranch(repo: string): Promise<string> {
+    return (await this.api<{ default_branch: string }>(`/repos/${repo}`)).default_branch;
+  }
+
   async api<T>(path: string): Promise<T> {
     const res = await this.get(`https://api.github.com${path}`);
     if (!res.ok) throw new GitHubError(`${res.status} ${res.statusText} for ${path}`, res.status);

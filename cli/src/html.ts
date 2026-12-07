@@ -81,11 +81,18 @@ export function readable(lines: string[]): string {
   return cut.join("\n");
 }
 
-/** What the jobs a repeat failed in have in common: one runner OS, one job, the step. */
-export function signals(g: Group): string[] {
+/**
+ * What the jobs a repeat failed in have in common: one branch, one runner OS, one job. One branch is
+ * only worth saying when the repo's failures came from several: a repeat that only ever failed on one
+ * pull request's branch is more likely that change than something flaky.
+ */
+export function signals(g: Group, r?: Report): string[] {
   const jobs = [...new Set(g.failures.map((f) => f.jobName))];
   const oses = new Set(jobs.map((j) => /\b(windows|ubuntu|macos)(-[\w.]+)?/i.exec(j)?.[0].toLowerCase() ?? "?"));
   const out: string[] = [];
+  const branches = new Set(g.failures.map((f) => f.branch));
+  const repoBranches = new Set(r?.groups.flatMap((o) => o.failures.map((f) => f.branch)));
+  if (g.commits > 1 && branches.size === 1 && repoBranches.size > 1) out.push(`all on branch ${[...branches][0]}`);
   // With one job, its name already says the OS.
   if (jobs.length > 1 && oses.size === 1 && !oses.has("?")) out.push(`all on ${[...oses][0]}`);
   out.push(jobs.length === 1 ? jobs[0] : `${jobs.length} jobs`);
@@ -168,7 +175,7 @@ function item(r: Report, g: Group, from: number, to: number, now: number, shown:
   if (nc) facts.push(`${nc} passed with no code change`);
   facts.push(`first ${ago(g.firstSeen, now)}`);
   const step = g.step?.replace(/@[0-9a-f]{40}\b/, "");
-  const tags = [...signals(g).map(esc), ...(step && t.file ? [`<code>${esc(step)}</code>`] : []), `first on ${commitLink(r.repo, first.headSha)}`];
+  const tags = [...signals(g, r).map(esc), ...(step && t.file ? [`<code>${esc(step)}</code>`] : []), `first on ${commitLink(r.repo, first.headSha)}`];
   for (const o of sameTest(r.groups, g)) {
     const id = `fp <code>${esc(o.fp)}</code>`;
     tags.push(`same test, other error: ${shown.has(o) ? `<a href="#fp-${esc(o.fp)}">${id}</a>` : id}`);

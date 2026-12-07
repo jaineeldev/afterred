@@ -352,3 +352,18 @@ test("the headline says why it counts fewer runs than were read", async () => {
   assert.match(html(r, NOW), /class="claim-note">The other 2 failed runs/);
   assert.equal(otherRuns(group("acme/shop", null, [failure("a1", 25, TYPE_ERROR)], 1)), "", "nothing to say when every run counted");
 });
+
+test("a repeat that only failed on one branch says so, when the repo failed on several", async () => {
+  const { signals } = await import("./html.ts");
+  const r = group("acme/shop", null, [
+    failure("p1", 24, TIMEOUT, { branch: "feat/cart" }),
+    failure("p2", 25, TIMEOUT, { branch: "feat/cart" }),
+    failure("m1", 25, TYPE_ERROR),
+    failure("m2", 26, TYPE_ERROR, { branch: "feat/other" }),
+  ], 4);
+  const [timeout, types] = [r.groups.find((g) => g.lines === TIMEOUT || g.lines[0] === TIMEOUT[0])!, r.groups.find((g) => g.lines[0] === TYPE_ERROR[0])!];
+  assert.equal(signals(timeout, r)[0], "all on branch feat/cart");
+  assert.ok(!signals(types, r).some((s) => s.startsWith("all on branch")), "two branches");
+  const one = group("acme/shop", null, [failure("a1", 24, TIMEOUT), failure("b2", 25, TIMEOUT)], 2);
+  assert.ok(!signals(one.groups[0], one).some((s) => s.startsWith("all on branch")), "every failure was on main, so nothing to say");
+});

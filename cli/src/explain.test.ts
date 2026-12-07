@@ -127,6 +127,7 @@ function fakeGitHub(): GitHub {
     log: async (_: string, job: number) =>
       log(["FAIL tests/checkout.test.ts > creates order", "Error: connect ECONNRESET 127.0.0.1:5432"], job === 18380 ? "20261116.202.1" : "20261122.9.1"),
     pullRequest: async (_: string, run: Run) => run.pull_requests?.[0] ?? null,
+    defaultBranch: async () => "main",
     jobs: async (_: string, run: number) => [{ id: run * 10, name: "test (ubuntu)", conclusion: "success", html_url: "" }],
     run: async (_: string, n: number) => failed.find((r) => r.id === n)!,
     passedRun: async (_: string, _run: Run, filter: object) => ("sha" in filter ? null : base),
@@ -400,4 +401,38 @@ test("the knock-on verdict mentions a same-commit pass", () => {
   const f = { jobName: "Report results", url: "", step: "download", lines: [], unreadable: "knock-on" as const, earlierCommits: 0, laterCommits: 0, passedOnRerun: 0, firstSeen: null };
   const v = verdict([f], { number: 12824, url: "https://github.com/acme/shop/actions/runs/12824" }, null);
   assert.match(v.reason, /The same commit passed in run #12824/);
+});
+
+test("on a pull request branch, its own earlier commits aren't evidence it wasn't your change", () => {
+  const pr = { branch: "feat/cart" };
+  const past = [failure("p1", 24, RESET, pr), failure("p2", 25, RESET, pr)];
+  const mine = [failure("p3", 27, RESET, pr)];
+  const r = group("acme/shop", null, [...past, ...mine], 3);
+  const run = { sha: "p3", createdAt: at(27), branch: "feat/cart" };
+
+  const [f] = findingsFor(mine, r.groups, { ...run, ownBranch: true });
+  assert.equal(f.earlierCommits, 0);
+  assert.equal(f.sameBranchCommits, 2);
+  const v = verdict([f], null, at(20));
+  assert.equal(v.title, "New failure");
+  assert.match(v.reason, /failed on 2 earlier commits of this branch, so it probably started with a change on it/);
+
+  // On the default branch, earlier commits are other people's work, so they still count.
+  const [g] = findingsFor(mine, r.groups, { ...run, ownBranch: false });
+  assert.equal(g.earlierCommits, 2);
+  assert.equal(verdict([g], null, at(20)).title, "Probably not your change");
+
+  // The same error on another branch still counts.
+  const elsewhere = group("acme/shop", null, [...past, failure("m1", 23, RESET), ...mine], 4);
+  const [h] = findingsFor(mine, elsewhere.groups, { ...run, ownBranch: true });
+  assert.deepEqual([h.earlierCommits, h.sameBranchCommits], [1, 2]);
+  assert.equal(verdict([h], null, at(20)).title, "Probably not your change");
+});
+
+test("the same-branch line shows on the run page and in the terminal", async () => {
+  const e = await explain(fakeGitHub(), "acme/shop", 1842, { runs: 50, cache: false });
+  e.findings[0].sameBranchCommits = 2;
+  const note = /It also failed on 2 earlier commits of this branch\. Those are probably part of the same change, so they aren't counted\./;
+  assert.match(explainText(e, NO_COLOURS, 140, NOW), note);
+  assert.match(explainHtml(e, NOW), /It also failed on 2 earlier commits of this branch. Those are probably part of the same change, so they aren&#39;t counted./);
 });

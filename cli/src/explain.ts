@@ -30,6 +30,11 @@ export type Finding = {
    * another database or storage version). Not counted as the same error, but worth knowing.
    */
   sameTestCommits?: number;
+  /**
+   * Earlier commits of this run's own branch (a pull request or feature branch) with the same error.
+   * Those are probably the same person's work, so they aren't counted as evidence it isn't their change.
+   */
+  sameBranchCommits?: number;
 };
 
 export type DepChange = { name: string; from: string | null; to: string | null; file: string };
@@ -202,12 +207,18 @@ export function fromBaseNote(ch: Changes): string | null {
   return `${plural(f.commits, "more commit")} came in from ${f.branch}. They're left out, so only this pull request's own changes are listed.`;
 }
 
+/** The line about this branch's own earlier failures, shown under a finding. */
+export const sameBranchNote = (n: number) =>
+  `It also failed on ${plural(n, "earlier commit")} of this branch. Those are probably part of the same change, so they aren't counted.`;
+
 /** The line about the same test failing in other ways, shown under a finding. */
 export const sameTestNote = (n: number) =>
   `The same test also failed on ${plural(n, "more earlier commit")} with a different error or in another setup.`;
 
 /** Matches the run's own failed jobs against the history's groups. Pure, so it can be tested. */
-export function findingsFor(own: Failure[], groups: Group[], run: { sha: string; createdAt: string }): Finding[] {
+export function findingsFor(own: Failure[], groups: Group[], run: { sha: string; createdAt: string; branch?: string; ownBranch?: boolean }): Finding[] {
+  // On a pull request or feature branch, its own earlier commits don't count as "it happened before".
+  const mine = (x: Failure) => !!run.ownBranch && x.branch === run.branch;
   const byFp = new Map(groups.map((g) => [g.fp, g]));
   const parts = own.flatMap((f) => (hasError(f.extracted) ? split(f.extracted!).map((e) => ({ ...f, extracted: e })) : [f]));
   return parts.map((f) => {
@@ -216,16 +227,18 @@ export function findingsFor(own: Failure[], groups: Group[], run: { sha: string;
       return { ...base, unreadable: !f.extracted ? "missing" : knockOn(f.extracted) ? "knock-on" : "silent", earlierCommits: 0, laterCommits: 0, passedOnRerun: 0, firstSeen: null };
     }
     const g = byFp.get(fingerprint(f.extracted!));
-    const others = (g?.failures ?? []).filter((x) => x.headSha !== run.sha);
+    const all = (g?.failures ?? []).filter((x) => x.headSha !== run.sha);
+    const branchEarlier = all.filter((x) => mine(x) && x.createdAt < run.createdAt);
+    const others = all.filter((x) => !branchEarlier.includes(x));
     const earlier = others.filter((x) => x.createdAt < run.createdAt);
     const later = others.filter((x) => x.createdAt >= run.createdAt);
     const test = testOf(f.extracted!.lines);
-    const counted = new Set([run.sha, ...earlier.map((x) => x.headSha)]);
+    const counted = new Set([run.sha, ...earlier.map((x) => x.headSha), ...branchEarlier.map((x) => x.headSha)]);
     const sameTest = test
       ? groups
           .filter((o) => o !== g && testOf(o.lines)?.file === test.file && testOf(o.lines)?.name === test.name)
           .flatMap((o) => o.failures)
-          .filter((x) => x.createdAt < run.createdAt && !counted.has(x.headSha))
+          .filter((x) => x.createdAt < run.createdAt && !counted.has(x.headSha) && !mine(x))
       : [];
     return {
       ...base,
@@ -235,6 +248,7 @@ export function findingsFor(own: Failure[], groups: Group[], run: { sha: string;
       passedOnRerun: new Set((g?.failures ?? []).filter((x) => x.passedOnRerun).map((x) => x.runId)).size,
       firstSeen: others[0]?.createdAt ?? null,
       sameTestCommits: new Set(sameTest.map((x) => x.headSha)).size,
+      sameBranchCommits: new Set(branchEarlier.map((x) => x.headSha)).size,
     };
   });
 }
@@ -279,10 +293,13 @@ export function verdict(findings: Finding[], sameCommitPassed: Explained["sameCo
   }
   const since = historyFrom ? ` since ${day(historyFrom)}` : "";
   const later = Math.max(...readable.map((f) => f.laterCommits));
+  const onBranch = Math.max(0, ...readable.map((f) => f.sameBranchCommits ?? 0));
   return {
     kind: "new",
     title: "New failure",
-    reason: later
+    reason: onBranch && !later
+      ? `This error hasn't happened outside this branch${since}. It also failed on ${plural(onBranch, "earlier commit")} of this branch, so it probably started with a change on it.`
+      : later
       ? `This error first appeared in this run, then happened on ${plural(later, "later commit")}. It may have started with this change.`
       : `This error hasn't happened on any other commit${since}. Start with what changed.`,
   };
@@ -345,7 +362,9 @@ export async function explain(
   }
 
   const runner = failed && base ? await runnerChange(gh, repo, own, base.id).catch(() => null) : null;
-  const findings = failed ? findingsFor(own, history.groups, { sha: run.head_sha, createdAt: run.created_at }) : [];
+  const main = await gh.defaultBranch(repo).catch(() => null);
+  const ownBranch = run.event.startsWith("pull_request") || (main !== null && run.head_branch !== main);
+  const findings = failed ? findingsFor(own, history.groups, { sha: run.head_sha, createdAt: run.created_at, branch: run.head_branch, ownBranch }) : [];
   const sameCommitPassed = same ? { number: same.run_number ?? null, url: same.html_url } : null;
   const v = failed
     ? verdict(findings, sameCommitPassed, history.from)
@@ -454,6 +473,7 @@ export function explainText(e: Explained, c: Colours, width = 100, now = Date.no
       } else {
         out.push(`     ${c.red("New")} ${c.dim("·")} not seen on any other commit`);
       }
+      if (f.sameBranchCommits) out.push(`     ${c.dim(sameBranchNote(f.sameBranchCommits))}`);
       if (f.sameTestCommits) out.push(`     ${c.dim(sameTestNote(f.sameTestCommits))}`);
       const step = f.step?.replace(/@[0-9a-f]{40}\b/, "");
       out.push(`     ${c.dim([step ? `in "${cut(step, 50)}"` : "", cut(f.jobName, 50)].filter(Boolean).join(" · "))}`);

@@ -2,7 +2,7 @@
 // frame and colours as the repo report, and the same rules: nothing is loaded from the internet,
 // everything from a log is escaped, and only links to GitHub are kept.
 
-import { type Explained, type Finding, type Label, MANY_COMMITS, MAX_FACTORS, factorLines, fromBaseNote, gap, num, runnerText, sameTestNote } from "./explain.ts";
+import { type Explained, type Finding, type Label, MANY_COMMITS, MAX_FACTORS, factorLines, fromBaseNote, gap, num, runnerText, sameBranchNote, sameTestNote } from "./explain.ts";
 import { esc, href, shell, time } from "./html.ts";
 import { ago, cut, day, plural, tidy } from "./render.ts";
 
@@ -54,6 +54,7 @@ function findingRow(f: Finding, i: number, now: number): string {
         <p class="err">${esc(tidy(f.lines[0]))}</p>
         ${f.lines[1] ? `<p class="err more">${esc(tidy(f.lines[1]))}</p>` : ""}
         <p class="facts">${status}</p>
+        ${f.sameBranchCommits ? `<p class="same-test">${esc(sameBranchNote(f.sameBranchCommits))}</p>` : ""}
         ${f.sameTestCommits ? `<p class="same-test">${esc(sameTestNote(f.sameTestCommits))}</p>` : ""}
         <p class="where">${where.join(sep)}${open}</p>
       </div>
