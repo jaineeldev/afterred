@@ -21,8 +21,10 @@ export type Failure = {
   passedOnRerun: boolean;
   /** Another run of the same workflow and event passed on this exact commit, so the code alone doesn't explain it. */
   passedSameCommit?: boolean;
-  /** What the log says went wrong, or null when GitHub no longer has the log. */
+  /** What the log says went wrong, or null when there's no log to read. */
   extracted: Extracted | null;
+  /** The log couldn't be read (GitHub refused or didn't answer, or it was too big). That doesn't mean it's gone. */
+  unread?: boolean;
 };
 
 /** One problem, and every time it happened. */
@@ -61,8 +63,12 @@ export type Report = {
   silent: Failure[];
   /** Jobs that failed only because a file from another job was missing ("Artifact not found"). */
   knockOn: Failure[];
-  /** Jobs whose log GitHub no longer has. */
+  /** Jobs whose log GitHub no longer has: it answered, and the log wasn't there. */
   missing: number;
+  /** Jobs whose log couldn't be read. It may still be on GitHub. */
+  unread: number;
+  /** The jobs counted in `missing` and `unread`. */
+  noLog: Failure[];
   /** Failed runs with at least one readable error. */
   runsWithError: number;
   /** …of those, runs where a failure also happened on another commit. */
@@ -77,7 +83,8 @@ export function group(repo: string, branch: string | null, failures: Failure[], 
     .flatMap((f) => split(f.extracted!).map((e) => (e === f.extracted ? f : { ...f, extracted: e })));
   const knockOns = failures.filter((f) => knockOn(f.extracted));
   const silent = failures.filter((f) => f.extracted && !hasError(f.extracted) && !knockOn(f.extracted));
-  const missing = failures.filter((f) => !f.extracted).length;
+  const noLog = failures.filter((f) => !f.extracted);
+  const unread = noLog.filter((f) => f.unread).length;
 
   const byFp = new Map<string, Failure[]>();
   for (const f of readable) {
@@ -131,7 +138,9 @@ export function group(repo: string, branch: string | null, failures: Failure[], 
     groups,
     silent,
     knockOn: knockOns,
-    missing,
+    missing: noLog.length - unread,
+    unread,
+    noLog,
     runsWithError: runs.size,
     runsSeenBefore,
   };
@@ -185,6 +194,17 @@ export function oldest(runs: Run[]): string | null {
   return runs.reduce<string | null>((min, r) => (min === null || r.created_at < min ? r.created_at : min), null);
 }
 
+/** Reads one job's log and finds its error, keeping "the log is gone" apart from "couldn't read it". */
+export async function readLog(gh: GitHub, repo: string, jobId: number, maxChars = MAX_LOG_CHARS): Promise<Pick<Failure, "extracted" | "unread">> {
+  try {
+    const log = await gh.log(repo, jobId);
+    if (log === null) return { extracted: null };
+    return log.length <= maxChars ? { extracted: extract(log) } : { extracted: null, unread: true };
+  } catch {
+    return { extracted: null, unread: true };
+  }
+}
+
 /** Reads the repo's recent failures from GitHub and groups them. */
 export async function check(gh: GitHub, repo: string, opts: CheckOptions): Promise<Report> {
   const branch = opts.branch ?? undefined;
@@ -209,14 +229,9 @@ export async function check(gh: GitHub, repo: string, opts: CheckOptions): Promi
     try {
       const jobs = await gh.failedJobs(repo, run, attempt, opts.jobs);
       for (const job of jobs) {
-        let extracted = cache.get(job.id) ?? null;
-        if (!extracted) {
-          const log = await gh.log(repo, job.id);
-          if (log !== null && log.length <= MAX_LOG_CHARS) {
-            extracted = extract(log);
-            cache.set(job.id, extracted);
-          }
-        }
+        const cached = cache.get(job.id);
+        const read = cached ? { extracted: cached } : await readLog(gh, repo, job.id);
+        if (read.extracted) cache.set(job.id, read.extracted);
         failures.push({
           runId: run.id,
           runUrl: run.html_url,
@@ -228,7 +243,7 @@ export async function check(gh: GitHub, repo: string, opts: CheckOptions): Promi
           jobName: job.name,
           url: job.html_url,
           passedOnRerun,
-          extracted,
+          ...read,
         });
       }
     } catch {

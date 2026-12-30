@@ -6,7 +6,7 @@
 
 import type { Failure, Group, Report } from "./check.ts";
 import { PLAYWRIGHT_TEST } from "./fingerprint.ts";
-import { ago, day, headline, otherRuns, plural, rerunNote, scope, tidy } from "./render.ts";
+import { ago, day, headline, logNotes, nothingRead, otherRuns, plural, rerunNote, scope, tidy } from "./render.ts";
 import { VERSION } from "./version.ts";
 
 /** The file name the report is saved as, like afterred-vitejs-vite.html. */
@@ -228,7 +228,7 @@ export function html(r: Report, now = Date.now(), top = 10): string {
   const notes: string[] = [];
   if (r.silent.length) notes.push(`${plural(r.silent.length, "job")} failed without an error line AfterRed could find (usually a summary or gate job)`);
   if (r.knockOn.length) notes.push(`${plural(r.knockOn.length, "job")} failed only because a file another job should have made wasn't there ("Artifact not found"), usually because that job failed first`);
-  if (r.missing) notes.push(`${plural(r.missing, "log")} GitHub no longer has`);
+  notes.push(...logNotes(r));
 
   const list = (gs: Group[]) => `<ol class="items">${gs.map((g) => item(r, g, from, to, now, new Set(repeat))).join("")}</ol>`;
   const split = runSplit(r);
@@ -236,7 +236,7 @@ export function html(r: Report, now = Date.now(), top = 10): string {
 
   let main: string;
   if (!r.jobsRead) {
-    main = `<p class="empty">${r.runsRead ? "Couldn't read any failed jobs. GitHub may have deleted the logs." : "No failed runs found. Nice."}</p>`;
+    main = `<p class="empty">${esc(nothingRead(r))}${r.runsRead ? "" : " Nice."}</p>`;
   } else {
     main = `
     <section class="summary">

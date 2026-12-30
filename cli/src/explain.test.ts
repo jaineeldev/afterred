@@ -436,3 +436,31 @@ test("the same-branch line shows on the run page and in the terminal", async () 
   assert.match(explainText(e, NO_COLOURS, 140, NOW), note);
   assert.match(explainHtml(e, NOW), /It also failed on 2 earlier commits of this branch. Those are probably part of the same change, so they aren&#39;t counted./);
 });
+
+test("a log GitHub didn't send is tried again, shown as couldn't be read, and never called gone", async () => {
+  const ask = (log: (job: number) => Promise<string | null>) => {
+    const gh = fakeGitHub() as unknown as Record<string, unknown>;
+    return explain({ ...gh, log: (_: string, job: number) => log(job) } as unknown as GitHub, "acme/shop", 1842, { runs: 50, cache: false });
+  };
+  let tries = 0;
+  const refused = await ask(async (job) => { if (job === 18420) tries++; throw new Error("503"); });
+  assert.ok(tries >= 2, "tried again");
+  assert.equal(refused.findings[0].unreadable, "unread");
+  assert.match(refused.verdict.reason, /^GitHub didn't send this run's logs/);
+  for (const out of [explainText(refused, NO_COLOURS, 110, NOW), explainHtml(refused, NOW)]) {
+    assert.match(out, /log couldn(&#39;|')t be read/);
+    assert.doesNotMatch(out, /no longer has/);
+  }
+  const gone = await ask(async () => null);
+  assert.equal(gone.findings[0].unreadable, "missing");
+  assert.match(gone.verdict.reason, /^GitHub no longer has this run's logs/);
+
+  const good = fakeGitHub();
+  let first = true;
+  const second = await ask(async (job) => {
+    if (job === 18420 && first) { first = false; throw new Error("503"); }
+    return good.log("acme/shop", job);
+  });
+  assert.equal(second.findings[0].unreadable, null, "the second try read it");
+  assert.equal(second.verdict.title, "Probably not your change");
+});

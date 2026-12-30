@@ -191,11 +191,15 @@ export class GitHub {
     return this.api<Comparison>(`/repos/${repo}/compare/${base}...${head}?per_page=100`);
   }
 
-  /** A job's log, or null if GitHub no longer has it (logs expire after a while). */
+  /**
+   * A job's log, or null if GitHub answered that it isn't there (logs are deleted after a while).
+   * Any other problem throws, because a refused or failed download doesn't mean the log is gone.
+   */
   async log(repo: string, jobId: number): Promise<string | null> {
     // fetch follows GitHub's redirect to the log file and drops the token on the way, as it should.
     const res = await this.get(`https://api.github.com/repos/${repo}/actions/jobs/${jobId}/logs`);
-    if (!res.ok) return null;
+    if (res.status === 404 || res.status === 410) return null;
+    if (!res.ok) throw new GitHubError(`${res.status} ${res.statusText} for the log of job ${jobId}`, res.status);
     return res.text();
   }
 }

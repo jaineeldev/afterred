@@ -1,8 +1,8 @@
 // Explains one failed run: did this error happen before, which earlier run passed, and what changed
 // since then. This is a test of the desktop app's main screen (the PRD's P5 and P7), in the terminal.
 
-import { type Failure, type Group, type Report, check } from "./check.ts";
-import { extract, fingerprint, hasError, knockOn, split } from "./fingerprint.ts";
+import { type Failure, type Group, type Report, check, readLog } from "./check.ts";
+import { fingerprint, hasError, knockOn, split } from "./fingerprint.ts";
 import type { Comparison, GitHub } from "./github.ts";
 import { type Colours, ago, cut, day, plural, tidy, wrap } from "./render.ts";
 import { testOf } from "./html.ts";
@@ -16,8 +16,8 @@ export type Finding = {
   url: string;
   step: string | null;
   lines: string[];
-  /** No error found: the log is gone, or the job only failed because another one did. */
-  unreadable: "missing" | "silent" | "knock-on" | null;
+  /** No error found: the log is gone, it couldn't be read, or the job only failed because another one did. */
+  unreadable: "missing" | "unread" | "silent" | "knock-on" | null;
   /** Other commits where the same error happened before this run, and after it. */
   earlierCommits: number;
   laterCommits: number;
@@ -224,7 +224,7 @@ export function findingsFor(own: Failure[], groups: Group[], run: { sha: string;
   return parts.map((f) => {
     const base = { jobName: f.jobName, url: f.url, step: f.extracted?.step ?? null, lines: f.extracted?.lines ?? [] };
     if (!hasError(f.extracted)) {
-      return { ...base, unreadable: !f.extracted ? "missing" : knockOn(f.extracted) ? "knock-on" : "silent", earlierCommits: 0, laterCommits: 0, passedOnRerun: 0, firstSeen: null };
+      return { ...base, unreadable: !f.extracted ? (f.unread ? "unread" : "missing") : knockOn(f.extracted) ? "knock-on" : "silent", earlierCommits: 0, laterCommits: 0, passedOnRerun: 0, firstSeen: null };
     }
     const g = byFp.get(fingerprint(f.extracted!));
     const all = (g?.failures ?? []).filter((x) => x.headSha !== run.sha);
@@ -262,6 +262,13 @@ export function verdict(findings: Finding[], sameCommitPassed: Explained["sameCo
       title: "Probably a knock-on failure",
       reason: `This run failed because a file from another job or workflow wasn't there ("Artifact not found"). Look at the run that should have made it: it probably failed first.${sameCommitPassed ? ` The same commit passed in run ${num(sameCommitPassed.number)}, so the code alone doesn't explain it.` : ""}`,
     };
+  }
+  const logs = (why: Finding["unreadable"]) => `${findings.every((f) => f.unreadable === why) ? "" : "some of "}this run's logs`;
+  if (!readable.length && findings.some((f) => f.unreadable === "unread")) {
+    return { kind: "unknown", title: "Can't tell", reason: `GitHub didn't send ${logs("unread")}, so there's nothing to compare. Try again in a few minutes.` };
+  }
+  if (!readable.length && findings.some((f) => f.unreadable === "missing")) {
+    return { kind: "unknown", title: "Can't tell", reason: `GitHub no longer has ${logs("missing")}, so there's nothing to compare.` };
   }
   if (!readable.length) {
     return { kind: "unknown", title: "Can't tell", reason: "No error was found in this run's logs, so there's nothing to compare." };
@@ -325,18 +332,18 @@ export async function explain(
   const history: Report = await check(gh, repo, { runs: opts.runs, jobs: 3, branch: null, cache: opts.cache, onProgress: opts.onProgress });
 
   // The run's own failed jobs are usually in the history already. If it's older than that, read them now.
-  let own = [...history.groups.flatMap((g) => g.failures), ...history.silent, ...history.knockOn].filter((f) => f.runId === run.id && !f.passedOnRerun);
+  let own = [...history.groups.flatMap((g) => g.failures), ...history.silent, ...history.knockOn, ...history.noLog].filter((f) => f.runId === run.id && !f.passedOnRerun);
   if (failed && !own.length) {
     const jobs = await gh.failedJobs(repo, run, run.run_attempt, 3);
     own = await Promise.all(
-      jobs.map(async (job) => {
-        const log = await gh.log(repo, job.id);
-        return {
-          runId: run.id, runUrl: run.html_url, workflow: run.name, branch: run.head_branch, headSha: run.head_sha, createdAt: run.created_at,
-          jobId: job.id, jobName: job.name, url: job.html_url, passedOnRerun: false, extracted: log === null ? null : extract(log),
-        };
-      }),
+      jobs.map(async (job) => ({
+        runId: run.id, runUrl: run.html_url, workflow: run.name, branch: run.head_branch, headSha: run.head_sha, createdAt: run.created_at,
+        jobId: job.id, jobName: job.name, url: job.html_url, passedOnRerun: false, ...(await readLog(gh, repo, job.id, Infinity)),
+      })),
     );
+  } else {
+    // This is the run being asked about, so a log that couldn't be read is worth a second try.
+    own = await Promise.all(own.map(async (f) => (f.unread ? { ...f, unread: undefined, ...(await readLog(gh, repo, f.jobId, Infinity)) } : f)));
   }
 
   const same = await gh.passedRun(repo, run, { sha: run.head_sha }).catch(() => null);
@@ -456,7 +463,7 @@ export function explainText(e: Explained, c: Colours, width = 100, now = Date.no
     e.findings.forEach((f, i) => {
       if (f.unreadable) {
         out.push(` ${c.bold(String(i + 1).padStart(2))}  ${f.jobName}`);
-        out.push(`     ${label("Unknown")} ${c.dim("·")} ${f.unreadable === "missing" ? "GitHub no longer has this log" : f.unreadable === "knock-on" ? "a file from another job was missing, so that job probably failed first" : "no error of its own (usually waiting on another job)"}`, "");
+        out.push(`     ${label("Unknown")} ${c.dim("·")} ${f.unreadable === "missing" ? "GitHub no longer has this log" : f.unreadable === "unread" ? "this log couldn't be read, because GitHub didn't send it" : f.unreadable === "knock-on" ? "a file from another job was missing, so that job probably failed first" : "no error of its own (usually waiting on another job)"}`, "");
         return;
       }
       const [first, more] = wrap(tidy(f.lines[0]), w);

@@ -347,7 +347,7 @@ test("the headline says why it counts fewer runs than were read", async () => {
   const missing = { extracted: { step: "download", lines: ["Unable to download artifact(s): Artifact not found for name: report"], source: "annotation" as const } };
   const r = group("acme/shop", null, [failure("a1", 25, TYPE_ERROR), failure("b2", 26, TYPE_ERROR), failure("c3", 27, [], missing), failure("d4", 28, [], missing)], 4);
   assert.equal(r.runsWithError, 2);
-  assert.equal(otherRuns(r), "The other 2 failed runs had no error of their own to match: only summary jobs, knock-on failures or logs GitHub no longer has.");
+  assert.equal(otherRuns(r), "The other 2 failed runs had no error of their own to match: only knock-on failures.");
   assert.match(text(r, undefined, 100, NOW), /The other 2 failed runs/);
   assert.match(html(r, NOW), /class="claim-note">The other 2 failed runs/);
   assert.equal(otherRuns(group("acme/shop", null, [failure("a1", 25, TYPE_ERROR)], 1)), "", "nothing to say when every run counted");
@@ -366,4 +366,71 @@ test("a repeat that only failed on one branch says so, when the repo failed on s
   assert.ok(!signals(types, r).some((s) => s.startsWith("all on branch")), "two branches");
   const one = group("acme/shop", null, [failure("a1", 24, TIMEOUT), failure("b2", 25, TIMEOUT)], 2);
   assert.ok(!signals(one.groups[0], one).some((s) => s.startsWith("all on branch")), "every failure was on main, so nothing to say");
+});
+
+test("a log is only called gone when GitHub says it isn't there", async () => {
+  const { GitHub } = await import("./github.ts");
+  const real = globalThis.fetch;
+  const answer = (status: number, body = "") => { globalThis.fetch = async () => new Response(body, { status }); };
+  try {
+    const gh = new GitHub("test");
+    for (const status of [404, 410]) {
+      answer(status);
+      assert.equal(await gh.log("acme/shop", 1), null, `${status} means it's gone`);
+    }
+    for (const status of [401, 403, 429]) {
+      answer(status);
+      await assert.rejects(gh.log("acme/shop", 1), { status }, `${status} says nothing about the log`);
+    }
+    answer(200, "hello");
+    assert.equal(await gh.log("acme/shop", 1), "hello");
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test("a log that couldn't be read is counted apart from one that's gone, and doesn't lose the run's other jobs", async () => {
+  const { check, readLog } = await import("./check.ts");
+  const run = { id: 1, name: "CI", event: "push", head_branch: "main", head_sha: "a1", run_attempt: 1, conclusion: "failure", created_at: "2026-11-29T09:00:00Z", html_url: "" };
+  const gh = {
+    runs: async (_: string, o: { status?: string }) => (o.status === "failure" ? [run] : []),
+    failedJobs: async () => [1, 2, 3].map((id) => ({ id, name: `job ${id}`, conclusion: "failure", html_url: "" })),
+    log: async (_: string, id: number) => {
+      if (id === 1) throw new Error("503");
+      return id === 2 ? null : `2026-11-29T10:00:00.1Z ##[group]Run tsc\n2026-11-29T10:00:01.1Z ##[endgroup]\n2026-11-29T10:00:02.1Z ${TYPE_ERROR[0]}\n2026-11-29T10:00:03.1Z ##[error]Process completed with exit code 1.`;
+    },
+  };
+  const r = await check(gh as never, "acme/shop", { runs: 50, jobs: 3, branch: null, cache: false });
+  assert.deepEqual([r.missing, r.unread, r.noLog.length, r.runsWithError], [1, 1, 2, 1]);
+  const out = text(r, undefined, 100, NOW);
+  assert.match(out, /1 log GitHub no longer has; 1 log that couldn't be read \(GitHub didn't send it, or it was too big\)\./);
+  assert.deepEqual(await readLog(gh as never, "acme/shop", 3, 10), { extracted: null, unread: true }, "too big to read isn't gone either");
+});
+
+test("the headline only names reasons that apply, and unread logs aren't called gone", async () => {
+  const { otherRuns } = await import("./render.ts");
+  const { html } = await import("./html.ts");
+  const r = group("acme/shop", null, [
+    failure("a1", 25, TYPE_ERROR),
+    failure("b2", 26, [], { extracted: null, unread: true }),
+    failure("c3", 27, [], { extracted: null }),
+    failure("d4", 28, [], { extracted: null, passedOnRerun: true }),
+  ], 4);
+  assert.equal(otherRuns(r), "The other 3 failed runs had no error of their own to match: only logs GitHub no longer has, logs that couldn't be read or runs with no failed job to read.");
+  const unread = group("acme/shop", null, [failure("a1", 25, TYPE_ERROR), failure("b2", 26, [], { extracted: null, unread: true })], 2);
+  for (const out of [text(unread, undefined, 100, NOW), markdown(unread, NOW), html(unread, NOW)]) {
+    assert.match(out, /couldn(&#39;|')t be read/);
+    assert.doesNotMatch(out, /no longer has/);
+  }
+});
+
+test("failed runs with nothing readable aren't reported as no failed runs", async () => {
+  const { html } = await import("./html.ts");
+  const none = group("acme/shop", null, [], 0);
+  const refused = group("acme/shop", null, [], 5);
+  for (const show of [(r: typeof none) => text(r, undefined, 100, NOW), (r: typeof none) => markdown(r, NOW), (r: typeof none) => html(r, NOW)]) {
+    assert.match(show(none), /No failed runs found/);
+    assert.match(show(refused), /Found 5 failed runs, but no failed jobs could be read/);
+    assert.doesNotMatch(show(refused), /No failed runs found|deleted/);
+  }
 });

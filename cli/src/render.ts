@@ -1,7 +1,7 @@
 // Turns a report into what the person reads: plain text for the terminal, Markdown to paste into an
 // issue, or JSON for scripts.
 
-import type { Group, Report } from "./check.ts";
+import type { Failure, Group, Report } from "./check.ts";
 
 type Style = (s: string) => string;
 export type Colours = { bold: Style; dim: Style; red: Style; purple: Style; amber: Style; green: Style };
@@ -85,8 +85,34 @@ export function otherRuns(r: Report): string {
   const k = r.runsRead - r.runsWithError;
   if (k <= 0 || !r.runsWithError) return "";
   const which = k === 1 ? "The other failed run" : `The other ${k} failed runs`;
-  return `${which} had no error of ${k === 1 ? "its" : "their"} own to match: only summary jobs, knock-on failures or logs GitHub no longer has.`;
+  // Name only the reasons that really apply to those runs.
+  const first = (fs: Failure[]) => fs.filter((f) => !f.passedOnRerun);
+  const matched = new Set(first(r.groups.flatMap((g) => g.failures)).map((f) => f.runId));
+  const other = (fs: Failure[]) => first(fs).filter((f) => !matched.has(f.runId));
+  const [silent, knockOn, noLog] = [r.silent, r.knockOn, r.noLog].map(other);
+  const why: string[] = [];
+  if (silent.length) why.push("summary jobs");
+  if (knockOn.length) why.push("knock-on failures");
+  if (noLog.some((f) => !f.unread)) why.push("logs GitHub no longer has");
+  if (noLog.some((f) => f.unread)) why.push("logs that couldn't be read");
+  if (new Set([...silent, ...knockOn, ...noLog].map((f) => f.runId)).size < k) why.push("runs with no failed job to read");
+  const list = why.length > 1 ? `${why.slice(0, -1).join(", ")} or ${why[why.length - 1]}` : why[0];
+  return `${which} had no error of ${k === 1 ? "its" : "their"} own to match: only ${list}.`;
 }
+
+/** Jobs with no log to read. A log is only called gone when GitHub said so. */
+export function logNotes(r: Report): string[] {
+  const notes: string[] = [];
+  if (r.missing) notes.push(`${plural(r.missing, "log")} GitHub no longer has`);
+  if (r.unread) notes.push(`${plural(r.unread, "log")} that couldn't be read (GitHub didn't send ${r.unread === 1 ? "it, or it was" : "them, or they were"} too big)`);
+  return notes;
+}
+
+/** What to say when there are no failed jobs to report on. */
+export const nothingRead = (r: Report) =>
+  r.runsRead
+    ? `Found ${plural(r.runsRead, "failed run")}, but no failed jobs could be read. GitHub may not have answered, so try again in a few minutes.`
+    : "No failed runs found.";
 
 export function facts(g: Group, now: number): string[] {
   const out = [plural(g.commits, "commit"), plural(g.runs, "run")];
@@ -106,7 +132,7 @@ export function text(r: Report, c: Colours = NO_COLOURS, width = 100, now = Date
   out.push(`${c.bold("AfterRed check")} ${c.dim("·")} ${c.bold(r.repo)} ${c.dim(`(${scope(r)})`)}`);
 
   if (!r.jobsRead) {
-    out.push("", r.runsRead ? "Couldn't read any failed jobs. GitHub may have deleted the logs." : c.green("No failed runs found. Nice."), "");
+    out.push("", r.runsRead ? nothingRead(r) : c.green(`${nothingRead(r)} Nice.`), "");
     return out.join("\n");
   }
 
@@ -151,7 +177,7 @@ export function text(r: Report, c: Colours = NO_COLOURS, width = 100, now = Date
   const notes: string[] = [];
   if (r.silent.length) notes.push(`${plural(r.silent.length, "job")} failed without an error line AfterRed could find (usually a summary or gate job)`);
   if (r.knockOn.length) notes.push(`${plural(r.knockOn.length, "job")} failed only because a file another job should have made wasn't there ("Artifact not found"), usually because that job failed first`);
-  if (r.missing) notes.push(`${plural(r.missing, "log")} GitHub no longer has`);
+  notes.push(...logNotes(r));
   if (notes.length) out.push(c.dim(`Not counted: ${notes.join("; ")}.`));
   out.push(c.dim("Patterns, not proof. Logs were read on this computer and nothing was sent anywhere else."), "");
   return out.join("\n");
@@ -160,7 +186,7 @@ export function text(r: Report, c: Colours = NO_COLOURS, width = 100, now = Date
 export function markdown(r: Report, now = Date.now(), top = 10): string {
   const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/`/g, "'");
   const out: string[] = [`## AfterRed check: ${r.repo}`, ""];
-  if (!r.jobsRead) return [...out, "No failed runs found.", ""].join("\n");
+  if (!r.jobsRead) return [...out, nothingRead(r), ""].join("\n");
   out.push(`${plural(r.runsRead, "failed run")} on ${scope(r)}, ${day(r.from!)} to ${day(r.to!)}.${rerunNote(r)} ${r.runsWithError ? `**${headline(r)}** ${otherRuns(r)}`.trim() : ""}`, "");
   const repeat = r.groups.filter((g) => g.kind !== "once").slice(0, top);
   if (repeat.length) {
