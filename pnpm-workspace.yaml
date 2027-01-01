@@ -1,0 +1,3 @@
+# The desktop app. cli/ stays on its own, so afterred-check still runs with nothing to install.
+packages:
+  - apps/*

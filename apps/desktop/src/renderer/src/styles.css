@@ -1,0 +1,178 @@
+:root {
+  color-scheme: dark;
+  --background: #0b0d10;
+  --text: #e7eaee;
+  --muted: #98a2b3;
+  --red: #ef4444;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+body {
+  background: var(--background);
+  color: var(--text);
+  font:
+    400 0.875rem/1.5 "Geist Variable",
+    system-ui,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* The strip you drag the window by. Its buttons are drawn by the operating system. */
+.title-bar {
+  position: fixed;
+  inset: 0 0 auto;
+  height: 40px;
+  -webkit-app-region: drag;
+}
+
+.opening {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+}
+
+.logo {
+  display: block;
+  /* A new run joins the trail from just outside. */
+  overflow: visible;
+}
+
+/* Only seen while it's stepping into place. */
+.joins {
+  opacity: 0;
+}
+
+/* Out of the way, so the logo doesn't move when the words appear. */
+.task {
+  position: absolute;
+  inset-inline: 24px;
+  top: calc(50% + 44px);
+  color: var(--muted);
+  text-align: center;
+}
+
+/*
+ * The logo's finished look needs no animation, so with animations turned off it's simply there. Otherwise it
+ * arrives once, as one movement from left to right: the trail, the red dot, then the name. It waits for
+ * Windows to finish opening the window, so the two don't move at the same time.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  .trail {
+    animation: uncover 420ms cubic-bezier(0.45, 0, 0.3, 1) 240ms backwards;
+  }
+
+  .dot {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: land 280ms cubic-bezier(0.2, 0, 0, 1) 540ms backwards;
+  }
+
+  .name {
+    animation: follow 360ms cubic-bezier(0.2, 0, 0, 1) 620ms backwards;
+  }
+
+  /*
+   * Waiting: everything moves one place along, then rests. The distances are in the logo's own units, and
+   * the last run and link go far enough to end up hidden behind the red dot.
+   */
+  .moving .step {
+    --along: 9.2px;
+    animation: step 1.2s infinite;
+  }
+
+  .moving .joins {
+    animation-name: join;
+  }
+
+  .moving .last-run {
+    --along: 10.8px;
+  }
+
+  .moving .last-link {
+    --along: 7.2px;
+  }
+
+  .moving .bump {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: bump 1.2s infinite;
+  }
+
+  .task span {
+    animation: appear 200ms ease-out backwards;
+  }
+}
+
+@keyframes uncover {
+  from {
+    clip-path: inset(-10% 100% -10% 0);
+  }
+  to {
+    clip-path: inset(-10% 0 -10% 0);
+  }
+}
+
+@keyframes land {
+  from {
+    opacity: 0;
+    scale: 0.5;
+  }
+}
+
+/* In the logo's own units: about 5 pixels at this size. */
+@keyframes follow {
+  from {
+    opacity: 0;
+    translate: -14px 0;
+  }
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes step {
+  from {
+    translate: 0;
+    animation-timing-function: cubic-bezier(0.6, 0, 0.2, 1);
+  }
+  65%,
+  to {
+    translate: var(--along) 0;
+  }
+}
+
+@keyframes join {
+  from {
+    opacity: 0;
+    translate: 0;
+    animation-timing-function: cubic-bezier(0.6, 0, 0.2, 1);
+  }
+  65%,
+  to {
+    opacity: 1;
+    translate: var(--along) 0;
+  }
+}
+
+/* The red dot takes the run in. */
+@keyframes bump {
+  32% {
+    scale: 1;
+    animation-timing-function: ease-out;
+  }
+  50% {
+    scale: 1.14;
+    animation-timing-function: ease-in-out;
+  }
+  85% {
+    scale: 1;
+  }
+}
