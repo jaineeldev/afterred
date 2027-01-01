@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Failure } from "./check.ts";
-import { type Explained, type Finding, changeCount, depChanges, fromBaseNote, pullRequestChanges, runnerImage, runnerText, explain, explainText, factorLines, findingsFor, parseRunLink, summariseChanges, verdict } from "./explain.ts";
+import { type Explained, type Finding, changeCount, depChanges, fromBaseNote, pullRequestChanges, runnerImage, runnerText, explain, explainText, factorLines, findingsFor, parseRunLink, summariseChanges, testedTarget, verdict } from "./explain.ts";
 import { GitHub, type Run } from "./github.ts";
-import { group } from "./check.ts";
+import { group, runsAround } from "./check.ts";
 import { NO_COLOURS } from "./render.ts";
 import { explainFile, explainHtml } from "./explain-html.ts";
 
@@ -104,7 +104,7 @@ test("the verdict is hedged, and follows the evidence", () => {
   assert.equal(verdict([finding({})], { number: 1838, url: "" }, null).reason,
     "The same commit passed in run #1838, so the code alone doesn't explain this failure.");
   assert.equal(verdict([finding({ earlierCommits: 2 }), finding({})], null, null).kind, "mixed");
-  assert.equal(verdict([finding({})], null, at(20)).reason, "This error hasn't happened on any other commit since 20 Nov. Start with what changed.");
+  assert.equal(verdict([finding({})], null, at(20)).reason, "This error wasn't found on any earlier commit, going back to 20 Nov. Start with what changed.");
   assert.match(verdict([finding({ laterCommits: 3 })], null, null).reason, /first appeared in this run, then happened on 3 later commits/);
   assert.equal(verdict([finding({ unreadable: "missing" })], null, null).kind, "unknown");
 });
@@ -189,7 +189,8 @@ test("a rebased branch and GitHub's 300-file limit are called out, and long list
       changes: ch,
       changesProblem: null,
       runner: null,
-      history: { runsRead: 0, from: null, to: null },
+      target: null,
+      history: { runsRead: 0, from: null, to: null, earlier: true },
       verdict: { kind: "unknown", title: "Can't tell", reason: "" },
     },
     NO_COLOURS,
@@ -248,7 +249,8 @@ test("the web page escapes log text and keeps only links to GitHub", () => {
       changes: null,
       changesProblem: null,
       runner: null,
-      history: { runsRead: 0, from: null, to: null },
+      target: null,
+      history: { runsRead: 0, from: null, to: null, earlier: true },
       verdict: verdict([evil], null, null),
     },
     NOW,
@@ -463,4 +465,147 @@ test("a log GitHub didn't send is tried again, shown as couldn't be read, and ne
   });
   assert.equal(second.findings[0].unreadable, null, "the second try read it");
   assert.equal(second.verdict.title, "Probably not your change");
+});
+
+// 40-character commits, as GitHub writes them: two of the pull request's, and three versions of main.
+const [PR1, PR2, MAIN1, MAIN2, MERGE] = ["a", "b", "c", "d", "e"].map((x) => x.repeat(40));
+
+test("the version of main a pull request tested is read from the checkout line, if it's this run's commit", () => {
+  const line = (pr: string, main: string) => `2026-11-27T08:00:24.9157949Z HEAD is now at 99ce29a Merge ${pr} into ${main}`;
+  assert.deepEqual(testedTarget(line(PR2, MAIN2), PR2), { sha: MAIN2 });
+  assert.equal(testedTarget(line(PR1, MAIN2), PR2), null, "another commit's merge doesn't count");
+  assert.deepEqual(testedTarget(`${line(PR1, MAIN1)}\n${line(PR2, MAIN2)}`, PR2), { sha: MAIN2 }, "other checkouts are skipped");
+  assert.equal(testedTarget(`HEAD is now at ${PR2.slice(0, 7)} Fix cart`, PR2), "own", "checked out without main");
+  assert.equal(testedTarget("npm test", PR2), null);
+});
+
+/** A pull request run whose passed run tested `then` and whose failed run tested `now`. */
+async function pullRequestOn(now: string | null, then: string | null, o: { event?: string; sameCommit?: boolean; status?: "ahead" | "diverged"; known?: boolean } = {}) {
+  const gh = fakeGitHub() as unknown as Record<string, any>;
+  const before = o.sameCommit ? PR2 : PR1;
+  const common = { event: o.event ?? "pull_request", head_branch: "feat/x", pull_requests: [{ number: 7, base: { ref: "main" } }] };
+  const run = { ...(await gh.run("acme/shop", 1842)), ...common, head_sha: PR2 };
+  const base = { ...(await gh.passedRun("acme/shop", run, {})), ...common, head_sha: before };
+  const oldLog = gh.log;
+  const asked: string[] = [];
+  gh.run = async () => run;
+  const other = { ...run, id: 1700, head_sha: "f".repeat(40), head_branch: "feat/y", created_at: at(20) };
+  gh.runs = async (_: string, q: { status?: string }) => (q.status === "failure" ? [run, other] : []);
+  gh.passedRun = async (_: string, __: Run, f: object) => ("sha" in f ? null : base);
+  gh.log = async (r: string, job: number) => {
+    if (job === 17000) return "##[group]Run lint\nlint\n##[endgroup]\nError: something else entirely\n##[error]Process completed with exit code 1.";
+    const [pr, main] = job === 18380 ? [before, then] : [PR2, now];
+    return `${main ? `HEAD is now at 99ce29a Merge ${pr} into ${main}\n` : ""}${await oldLog(r, job)}`;
+  };
+  gh.compare = async (_: string, a: string, b: string) => {
+    asked.push(`${a[0]}...${b[0]}`);
+    if (a === MAIN1) return { status: o.status ?? "ahead", total_commits: 2, commits: [commit("m1m1m1m1", "Update Node version"), commit("m2m2m2m2", "Tidy docs")], files: [file(".github/workflows/ci.yml")] };
+    return { status: "ahead", total_commits: 1, commits: [commit("p2p2p2p2", "Fix cart")], files: [file("src/cart.ts")] };
+  };
+  const e = await explain(gh as unknown as GitHub, "acme/shop", 1842, { runs: 50, cache: false });
+  return { e, asked, gh, run, text: explainText(e, NO_COLOURS, 140, NOW), page: explainHtml(e, NOW) };
+}
+
+test("new commits on main are listed for a pull request, pointing at the change and never at a person", async () => {
+  const { e, text, page } = await pullRequestOn(MAIN2, MAIN1);
+  assert.equal(e.target?.state, "moved");
+  assert.equal(e.verdict.kind, "new");
+  assert.match(e.verdict.reason, /This run also tested 2 new commits on main, so it may not be this pull request\./);
+  assert.doesNotMatch(`${e.verdict.title} ${e.verdict.reason}`, /\bal\b/i, "the author's name stays out of the verdict");
+  for (const out of [text, page]) {
+    assert.match(out, /what changed on main/i);
+    assert.ok(out.includes("2 new commits on main were part of this run but not the passed one."));
+    assert.ok(out.includes(".github/workflows/ci.yml changed"));
+    assert.ok(out.includes("Update Node version"));
+    assert.doesNotMatch(out, /caused by|because of|broke/i);
+  }
+  assert.ok(page.includes("+2 on main"));
+});
+
+test("the same pull request commit tested with a newer main isn't called no code change", async () => {
+  const { text, page } = await pullRequestOn(MAIN2, MAIN1, { sameCommit: true });
+  for (const out of [text, page]) {
+    assert.match(out, /own code didn(?:'|&#39;)t change: both runs used the same commit/);
+    assert.ok(!out.includes("No code changed"));
+    assert.ok(out.includes("Update Node version"));
+  }
+});
+
+test("main being the same in both runs is said plainly, with nothing left out", async () => {
+  const { e, text, page } = await pullRequestOn(MAIN1, MAIN1);
+  assert.deepEqual(e.target, { branch: "main", state: "same", changes: null });
+  assert.ok(text.includes("Confirmed · main was the same in both runs."));
+  assert.ok(page.includes("main was the same in both runs."));
+  assert.doesNotMatch(e.verdict.reason, /main/);
+
+  // The branch merged main in between, but both runs had already tested that version of main.
+  const ch = { ...e.changes!, totalCommits: 0, fromBase: { branch: "main", commits: 180 } };
+  assert.equal(fromBaseNote(ch, e.target), "None of this pull request's own commits are new since that run.");
+  assert.equal(fromBaseNote({ ...ch, totalCommits: 1 }, e.target), null);
+});
+
+test("when main can't be read or didn't simply move forward, it's unknown, and other runs leave it out", async () => {
+  for (const { e, text } of [await pullRequestOn(null, MAIN1), await pullRequestOn(MAIN2, null), await pullRequestOn(MAIN2, MAIN1, { status: "diverged" })]) {
+    assert.equal(e.target?.state, "unknown");
+    assert.match(text, /Unknown · Couldn't tell whether main changed too\./);
+    assert.doesNotMatch(e.verdict.reason, /main/);
+  }
+  assert.equal((await pullRequestOn(MAIN2, MAIN1, { event: "pull_request_target" })).e.target, null, "those run main's own code");
+  assert.equal((await explain(fakeGitHub(), "acme/shop", 1842, { runs: 50, cache: false })).target, null, "a push has no other side");
+});
+
+test("when the log doesn't name main, the test merge of the repo's own called workflows is used", async () => {
+  const { gh, run } = await pullRequestOn(null, MAIN1);
+  run.referenced_workflows = [{ path: "other/repo/x.yml", sha: MAIN1 }, { path: "acme/shop/.github/workflows/test.yml", sha: MERGE, ref: "refs/pull/7/merge" }];
+  gh.parents = async (_: string, sha: string) => (sha === MERGE ? [MAIN2, PR2] : []);
+  assert.equal((await explain(gh as unknown as GitHub, "acme/shop", 1842, { runs: 50, cache: false })).target?.state, "moved");
+  gh.parents = async () => [MAIN2, PR1];
+  assert.equal((await explain(gh as unknown as GitHub, "acme/shop", 1842, { runs: 50, cache: false })).target?.state, "unknown", "a merge of another commit isn't this run's");
+});
+
+test("a same-commit pass on a pull request only clears its own code", () => {
+  const same = { number: 7, url: "" };
+  assert.match(verdict([finding()], same, null, true).reason, /so this pull request's own code alone doesn't explain this failure/);
+  assert.match(verdict([finding()], same, null).reason, /so the code alone doesn't explain this failure/);
+});
+
+test("an old run is compared with what failed before it, not with the newest failures", async () => {
+  // One failure a day. The run asked about is from day 10, and GitHub's newest five are all after it.
+  const mk = (day: number): Run => ({
+    id: day, name: "CI", event: "push", head_branch: "main", head_sha: `s${day}`, run_attempt: 1, conclusion: "failure",
+    created_at: at(day), html_url: `https://github.com/acme/shop/actions/runs/${day}`, workflow_id: 7, run_number: day,
+  });
+  const all = Array.from({ length: 28 }, (_, i) => mk(28 - i));
+  const gh = fakeGitHub() as unknown as Record<string, any>;
+  gh.run = async (_: string, n: number) => all.find((r) => r.id === n);
+  gh.runs = async (_: string, o: { status?: string; limit: number; until?: string }) =>
+    o.status === "failure" ? all.filter((r) => !o.until || r.created_at <= o.until).slice(0, o.limit) : [];
+  const ids = async (day: number, limit: number) => (await runsAround(gh as never, "acme/shop", mk(day), limit)).map((r) => r.id);
+  assert.deepEqual(await ids(10, 5), [10, 9, 8, 7, 6], "the newest five don't reach back to it, so nothing later is used");
+  assert.deepEqual(await ids(26, 8), [28, 27, 26, 25, 24, 23, 22, 21], "up to a quarter can be from after it");
+  assert.deepEqual(await ids(22, 8), [24, 23, 22, 21, 20, 19, 18, 17], "the ones straight after it, with no gap");
+  assert.deepEqual(await ids(2, 28), Array.from({ length: 28 }, (_, i) => 28 - i), "room that nothing earlier can fill is used for later runs");
+
+  const e = await explain(gh as unknown as GitHub, "acme/shop", 10, { runs: 5, cache: false });
+  assert.equal(e.verdict.title, "Probably not your change");
+  assert.match(e.verdict.reason, /already happened on 4 earlier commits/);
+  assert.equal(e.history.to, at(10));
+});
+
+test("with nothing from before the run to compare with, an error is never called new", async () => {
+  const gh = fakeGitHub() as unknown as Record<string, any>;
+  const run = await gh.run("acme/shop", 1842);
+  const later = { ...run, id: 1850, head_sha: "d4", created_at: at(29) };
+  for (const [runs, extra] of [[[run], ""], [[later, run], ", but it also happened on 1 later commit"]] as const) {
+    gh.runs = async (_: string, o: { status?: string }) => (o.status === "failure" ? runs : []);
+    const e = await explain(gh as unknown as GitHub, "acme/shop", 1842, { runs: 50, cache: false });
+    assert.equal(e.history.earlier, false);
+    assert.equal(e.verdict.kind, "unknown");
+    assert.equal(e.verdict.title, "Can't tell if it's new");
+    assert.match(e.verdict.reason, /The runner image changed/, "what changed is still worth pointing at");
+    assert.ok(explainText(e, NO_COLOURS, 140, NOW).includes(`Unknown · nothing from before this run to compare with${extra}`));
+    const page = explainHtml(e, NOW);
+    assert.ok(page.includes("nothing from before this run to compare with"));
+    assert.doesNotMatch(page, /New failure|Started here|Not seen before/);
+  }
 });

@@ -152,6 +152,8 @@ export type CheckOptions = {
   /** Most failed jobs to read per run. */
   jobs: number;
   branch: string | null;
+  /** Read the history around this run, mostly from before it, rather than the newest failures. */
+  around?: Run;
   cache: boolean;
   onProgress?: (done: number, total: number) => void;
 };
@@ -194,6 +196,9 @@ export function oldest(runs: Run[]): string | null {
   return runs.reduce<string | null>((min, r) => (min === null || r.created_at < min ? r.created_at : min), null);
 }
 
+/** The creation time of the newest run. */
+const newestOf = (runs: Run[]) => runs.map((r) => r.created_at).sort().at(-1);
+
 /** Reads one job's log and finds its error, keeping "the log is gone" apart from "couldn't read it". */
 export async function readLog(gh: GitHub, repo: string, jobId: number, maxChars = MAX_LOG_CHARS): Promise<Pick<Failure, "extracted" | "unread">> {
   try {
@@ -205,14 +210,32 @@ export async function readLog(gh: GitHub, repo: string, jobId: number, maxChars 
   }
 }
 
-/** Reads the repo's recent failures from GitHub and groups them. */
+/**
+ * The failed runs to compare one run with: up to `limit`, ending a little after it. What happened before
+ * the run is what says whether its error is new, so at most a quarter are from after it. Those are only
+ * used when they follow straight on, with no gap that the report's dates would hide.
+ */
+export async function runsAround(gh: GitHub, repo: string, run: Run, limit: number, branch?: string): Promise<Run[]> {
+  const [before, newest] = await Promise.all([
+    gh.runs(repo, { limit, status: "failure", branch, until: run.created_at }),
+    gh.runs(repo, { limit, status: "failure", branch }),
+  ]);
+  const reached = newest.length < limit || newest.some((r) => r.created_at <= run.created_at);
+  const known = new Set(before.map((r) => r.id));
+  const later = reached ? newest.filter((r) => r.created_at >= run.created_at && !known.has(r.id)) : [];
+  const after = Math.min(later.length, Math.max(Math.floor(limit / 4), limit - before.length));
+  // Newest first, like GitHub's own order, so the ones closest to the run are at the end of `later`.
+  return [...later.slice(later.length - after), ...before.slice(0, limit - after)];
+}
+
+/** Reads a repo's failures from GitHub and groups them: the newest ones, or the ones around one run. */
 export async function check(gh: GitHub, repo: string, opts: CheckOptions): Promise<Report> {
   const branch = opts.branch ?? undefined;
-  const failed = await gh.runs(repo, { limit: opts.runs, status: "failure", branch });
+  const failed = opts.around ? await runsAround(gh, repo, opts.around, opts.runs, branch) : await gh.runs(repo, { limit: opts.runs, status: "failure", branch });
   // Look for re-runs over the same days as the failed runs, not just the newest 100 runs. Busy repos
   // run hundreds of times a day, so the newest 100 missed most re-runs.
   const since = oldest(failed);
-  const passed = await gh.runs(repo, { limit: since ? PASSED_RUNS_TO_SCAN : 100, status: "success", branch, since: since ?? undefined });
+  const passed = await gh.runs(repo, { limit: since ? PASSED_RUNS_TO_SCAN : 100, status: "success", branch, since: since ?? undefined, until: opts.around && since ? newestOf(failed) : undefined });
   const reruns = rerunsToRead(passed, MAX_RERUNS);
 
   const tasks: { run: Run; attempt: number; passedOnRerun: boolean }[] = [

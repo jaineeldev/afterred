@@ -3,7 +3,7 @@
 
 import { type Failure, type Group, type Report, check, readLog } from "./check.ts";
 import { fingerprint, hasError, knockOn, split } from "./fingerprint.ts";
-import type { Comparison, GitHub } from "./github.ts";
+import type { Comparison, GitHub, Run } from "./github.ts";
 import { type Colours, ago, cut, day, plural, tidy, wrap } from "./render.ts";
 import { testOf } from "./html.ts";
 
@@ -57,6 +57,19 @@ export type Changes = {
   workflows: string[];
 };
 
+/**
+ * A pull request run doesn't test the branch on its own. GitHub merges it with the branch it's aimed at
+ * (usually main) and tests the result, so a change on main can break it with no new commits of its own.
+ * This is what happened on that side between the passed run and this one.
+ */
+export type TargetChange = {
+  branch: string;
+  /** "unknown" when the version of main that a run tested couldn't be read. */
+  state: "same" | "moved" | "unknown";
+  /** What changed there. Only when it moved. */
+  changes: Changes | null;
+};
+
 export type Verdict = { kind: "not-yours" | "mixed" | "new" | "unknown"; title: string; reason: string };
 
 /** A runner image, as a job's log names it, like ubuntu-24.04 version 20261122.23.1. */
@@ -101,6 +114,8 @@ export type Explained = {
   /** The last passed run of the same workflow, branch and event before this one. */
   baseline: { number: number | null; url: string; sha: string; createdAt: string } | null;
   changes: Changes | null;
+  /** For a pull request: what changed on the branch it merges into. Null for other runs, or with no baseline. */
+  target: TargetChange | null;
   /** Why there's no list of changes, when there's a baseline but the comparison didn't work. */
   changesProblem: string | null;
   /**
@@ -108,7 +123,8 @@ export type Explained = {
    * same job in the baseline. Null when it couldn't be read, for example on self-hosted runners.
    */
   runner: RunnerChange | null;
-  history: { runsRead: number; from: string | null; to: string | null };
+  /** `earlier`: whether any readable error from before this run was found, so "new" means something. */
+  history: { runsRead: number; from: string | null; to: string | null; earlier: boolean };
   verdict: Verdict;
 };
 
@@ -193,15 +209,40 @@ export function pullRequestChanges(since: Comparison, prNow: Comparison, prThen:
   };
 }
 
+/**
+ * Which version of main a pull request's job tested, from its log. Checking out GitHub's test merge prints
+ *   HEAD is now at 99ce29a Merge <the pull request's commit> into <main's commit>
+ * "own" means the job checked out the pull request's commit by itself, so main wasn't part of the test.
+ * The pull request's commit has to match, because anything can be printed in a log.
+ */
+export function testedTarget(log: string, headSha: string): { sha: string } | "own" | null {
+  for (const m of log.matchAll(/HEAD is now at ([0-9a-f]{7,40})\b(?: Merge ([0-9a-f]{40}) into ([0-9a-f]{40})\b)?/g)) {
+    if (m[2] === headSha) return { sha: m[3] };
+    if (headSha.startsWith(m[1])) return "own";
+  }
+  return null;
+}
+
+/** The line about the branch a pull request merges into, without listing its changes. Names no one. */
+export function targetNote(t: TargetChange): string {
+  if (t.state === "same") return `${t.branch} was the same in both runs.`;
+  if (t.state === "unknown") return `Couldn't tell whether ${t.branch} changed too. GitHub tests a pull request merged with that branch, so it can matter.`;
+  return `${plural(t.changes!.totalCommits, "new commit")} on ${t.branch} ${t.changes!.totalCommits === 1 ? "was" : "were"} part of this run but not the passed one. GitHub tests a pull request merged with that branch.`;
+}
+
 /** "3 commits · 5 files changed", or "3 commits in this pull request · …" when commits from main were left out. */
 export function changeCount(ch: Changes): string {
   const files = ch.filesCapped ? `${ch.files}+ files` : plural(ch.files, "file");
   return `${plural(ch.totalCommits, "commit")}${ch.fromBase ? " in this pull request" : ""} · ${files} changed`;
 }
 
-/** What was left out, in words. Null when nothing was. */
-export function fromBaseNote(ch: Changes): string | null {
+/**
+ * What was left out, in words. Null when nothing was. When it's known what main looked like in each run,
+ * those commits have their own list, so nothing is said to be left out.
+ */
+export function fromBaseNote(ch: Changes, target: TargetChange | null = null): string | null {
   const f = ch.fromBase;
+  if (target && target.state !== "unknown") return ch.totalCommits ? null : "None of this pull request's own commits are new since that run.";
   if (!f) return null;
   if (!ch.totalCommits) return `None of this pull request's own commits are new since that run. All ${plural(f.commits, "new commit")} came in from ${f.branch}.`;
   return `${plural(f.commits, "more commit")} came in from ${f.branch}. They're left out, so only this pull request's own changes are listed.`;
@@ -210,6 +251,10 @@ export function fromBaseNote(ch: Changes): string | null {
 /** The line about this branch's own earlier failures, shown under a finding. */
 export const sameBranchNote = (n: number) =>
   `It also failed on ${plural(n, "earlier commit")} of this branch. Those are probably part of the same change, so they aren't counted.`;
+
+/** Shown in place of "New" when there was nothing from before the run to compare with. */
+export const nothingEarlier = (f: Finding) =>
+  `nothing from before this run to compare with${f.laterCommits ? `, but it also happened on ${plural(f.laterCommits, "later commit")}` : ""}`;
 
 /** The line about the same test failing in other ways, shown under a finding. */
 export const sameTestNote = (n: number) =>
@@ -254,13 +299,15 @@ export function findingsFor(own: Failure[], groups: Group[], run: { sha: string;
 }
 
 /** The answer at the top. Plain rules, always hedged, and never a cause it can't show. */
-export function verdict(findings: Finding[], sameCommitPassed: Explained["sameCommitPassed"], historyFrom: string | null): Verdict {
+export function verdict(findings: Finding[], sameCommitPassed: Explained["sameCommitPassed"], historyFrom: string | null, pullRequest = false, earlier = true): Verdict {
+  // A pull request is tested merged with main, so the same commit can be tested with two versions of main.
+  const code = pullRequest ? "this pull request's own code" : "the code";
   const readable = findings.filter((f) => !f.unreadable);
   if (!readable.length && findings.some((f) => f.unreadable === "knock-on")) {
     return {
       kind: "unknown",
       title: "Probably a knock-on failure",
-      reason: `This run failed because a file from another job or workflow wasn't there ("Artifact not found"). Look at the run that should have made it: it probably failed first.${sameCommitPassed ? ` The same commit passed in run ${num(sameCommitPassed.number)}, so the code alone doesn't explain it.` : ""}`,
+      reason: `This run failed because a file from another job or workflow wasn't there ("Artifact not found"). Look at the run that should have made it: it probably failed first.${sameCommitPassed ? ` The same commit passed in run ${num(sameCommitPassed.number)}, so ${code} alone doesn't explain it.` : ""}`,
     };
   }
   const logs = (why: Finding["unreadable"]) => `${findings.every((f) => f.unreadable === why) ? "" : "some of "}this run's logs`;
@@ -277,7 +324,7 @@ export function verdict(findings: Finding[], sameCommitPassed: Explained["sameCo
     return {
       kind: "not-yours",
       title: "Probably not your change",
-      reason: `The same commit passed in run ${num(sameCommitPassed.number)}, so the code alone doesn't explain this failure.`,
+      reason: `The same commit passed in run ${num(sameCommitPassed.number)}, so ${code} alone doesn't explain this failure.`,
     };
   }
   const seen = readable.filter((f) => f.earlierCommits > 0);
@@ -298,7 +345,12 @@ export function verdict(findings: Finding[], sameCommitPassed: Explained["sameCo
       reason: `${seen.length} of ${plural(readable.length, "error")} already happened on earlier commits. The other${readable.length - seen.length === 1 ? " one is" : "s are"} new, so start there.`,
     };
   }
+  // With nothing from before this run to compare with, "new" would only be a guess.
+  if (!earlier) {
+    return { kind: "unknown", title: "Can't tell if it's new", reason: "No errors from before this run could be read, so there's no history to compare with. Start with what changed." };
+  }
   const since = historyFrom ? ` since ${day(historyFrom)}` : "";
+  const back = historyFrom ? `, going back to ${day(historyFrom)}` : "";
   const later = Math.max(...readable.map((f) => f.laterCommits));
   const onBranch = Math.max(0, ...readable.map((f) => f.sameBranchCommits ?? 0));
   return {
@@ -308,7 +360,7 @@ export function verdict(findings: Finding[], sameCommitPassed: Explained["sameCo
       ? `This error hasn't happened outside this branch${since}. It also failed on ${plural(onBranch, "earlier commit")} of this branch, so it probably started with a change on it.`
       : later
       ? `This error first appeared in this run, then happened on ${plural(later, "later commit")}. It may have started with this change.`
-      : `This error hasn't happened on any other commit${since}. Start with what changed.`,
+      : `This error wasn't found on any earlier commit${back}. Start with what changed.`,
   };
 }
 
@@ -329,7 +381,7 @@ export async function explain(
 ): Promise<Explained> {
   const run = await gh.run(repo, runId);
   const failed = run.conclusion === "failure";
-  const history: Report = await check(gh, repo, { runs: opts.runs, jobs: 3, branch: null, cache: opts.cache, onProgress: opts.onProgress });
+  const history: Report = await check(gh, repo, { runs: opts.runs, jobs: 3, branch: null, around: run, cache: opts.cache, onProgress: opts.onProgress });
 
   // The run's own failed jobs are usually in the history already. If it's older than that, read them now.
   let own = [...history.groups.flatMap((g) => g.failures), ...history.silent, ...history.knockOn, ...history.noLog].filter((f) => f.runId === run.id && !f.passedOnRerun);
@@ -350,13 +402,14 @@ export async function explain(
   const base = await gh.passedRun(repo, run, { before: run.created_at, branch: run.head_branch, event: run.event }).catch(() => null);
   let changes: Changes | null = null;
   let changesProblem: string | null = null;
+  const isPr = run.event.startsWith("pull_request");
+  const pr = isPr && base ? await gh.pullRequest(repo, run).catch(() => null) : null;
   if (base && base.head_sha !== run.head_sha) {
     try {
       const since = await gh.compare(repo, base.head_sha, run.head_sha);
       changes = summariseChanges(since);
       // A pull request's branch often has main merged into it. Keep only the pull request's own changes.
-      const pr = since.total_commits > 0 ? await gh.pullRequest(repo, run).catch(() => null) : null;
-      if (pr) {
+      if (pr && since.total_commits > 0) {
         const [prNow, prThen] = await Promise.all([
           gh.compare(repo, pr.base.ref, run.head_sha),
           gh.compare(repo, pr.base.ref, base.head_sha).catch(() => null),
@@ -368,16 +421,25 @@ export async function explain(
     }
   }
 
-  const runner = failed && base ? await runnerChange(gh, repo, own, base.id).catch(() => null) : null;
+  const logs = failed && base ? await logPair(gh, repo, own, base.id).catch(() => null) : null;
+  const runner = logs && runnerChange(logs);
+  // Only plain pull_request runs test the merged code. pull_request_target runs main's own code.
+  const target = failed && base && run.event === "pull_request" ? await targetChange(gh, repo, run, base, logs, pr?.base.ref ?? "the target branch") : null;
   const main = await gh.defaultBranch(repo).catch(() => null);
-  const ownBranch = run.event.startsWith("pull_request") || (main !== null && run.head_branch !== main);
+  const ownBranch = isPr || (main !== null && run.head_branch !== main);
   const findings = failed ? findingsFor(own, history.groups, { sha: run.head_sha, createdAt: run.created_at, branch: run.head_branch, ownBranch }) : [];
+  const earlier = history.groups.some((g) => g.failures.some((f) => f.createdAt < run.created_at && f.runId !== run.id));
   const sameCommitPassed = same ? { number: same.run_number ?? null, url: same.html_url } : null;
   const v = failed
-    ? verdict(findings, sameCommitPassed, history.from)
+    ? verdict(findings, sameCommitPassed, history.from, run.event === "pull_request", earlier)
     : ({ kind: "unknown", title: "This run didn't fail", reason: `Its result was "${run.conclusion ?? "still running"}". Pick a failed run to explain.` } as Verdict);
   // A new error on a freshly updated machine is worth saying up front, not only further down.
-  if (runner?.changed && (v.kind === "new" || v.kind === "mixed")) v.reason += " The runner image changed since the last passed run too, so check that as well.";
+  const lookAtChanges = v.kind === "new" || v.kind === "mixed" || (!earlier && findings.some((f) => !f.unreadable) && !sameCommitPassed);
+  if (runner?.changed && lookAtChanges) v.reason += " The runner image changed since the last passed run too, so check that as well.";
+  // The same goes for main. It points at the commits, never at whoever wrote them.
+  if (target?.state === "moved" && lookAtChanges) {
+    v.reason += ` This run also tested ${plural(target.changes!.totalCommits, "new commit")} on ${target.branch}, so it may not be this pull request.`;
+  }
   return {
     repo,
     run: {
@@ -389,27 +451,59 @@ export async function explain(
     sameCommitPassed,
     baseline: base ? { number: base.run_number ?? null, url: base.html_url, sha: base.head_sha, createdAt: base.created_at } : null,
     changes,
+    target,
     changesProblem,
     runner,
-    history: { runsRead: history.runsRead, from: history.from, to: history.to },
+    history: { runsRead: history.runsRead, from: history.from, to: history.to, earlier },
     verdict: v,
   };
 }
 
+type LogPair = { job: string; after: string | null; before: string | null };
+
 /**
- * The runner image of the run's first failed job, and of the job with the same name in the passed run.
- * Two log downloads, so it only looks at one job. Null if either image can't be read.
+ * The logs of the run's first failed job, and of the job with the same name in the passed run. Two
+ * downloads, so it only looks at one job. Either can be null, when it's gone or couldn't be read.
  */
-async function runnerChange(gh: GitHub, repo: string, own: Failure[], baseId: number): Promise<RunnerChange | null> {
+async function logPair(gh: GitHub, repo: string, own: Failure[], baseId: number): Promise<LogPair | null> {
   const job = own.find((f) => hasError(f.extracted)) ?? own[0];
   if (!job) return null;
+  const read = (id: number) => gh.log(repo, id).catch(() => null);
   const twin = (await gh.jobs(repo, baseId)).find((j) => j.name === job.jobName);
-  if (!twin) return null;
-  const [afterLog, beforeLog] = await Promise.all([gh.log(repo, job.jobId), gh.log(repo, twin.id)]);
-  const after = afterLog && runnerImage(afterLog);
-  const before = beforeLog && runnerImage(beforeLog);
+  const [after, before] = await Promise.all([read(job.jobId), twin ? read(twin.id) : null]);
+  return { job: job.jobName, after, before };
+}
+
+/** The runner image in each log. Null if either can't be read. */
+function runnerChange(logs: LogPair): RunnerChange | null {
+  const after = logs.after && runnerImage(logs.after);
+  const before = logs.before && runnerImage(logs.before);
   if (!after || !before) return null;
-  return { job: job.jobName, before, after, changed: before.image !== after.image || before.version !== after.version };
+  return { job: logs.job, before, after, changed: before.image !== after.image || before.version !== after.version };
+}
+
+/** What changed on the branch a pull request merges into, between the versions the two runs tested. */
+async function targetChange(gh: GitHub, repo: string, run: Run, base: Run, logs: LogPair | null, branch: string): Promise<TargetChange | null> {
+  const unknown: TargetChange = { branch, state: "unknown", changes: null };
+  const tested = async (r: Run, log: string | null | undefined) => {
+    const inLog = log ? testedTarget(log, r.head_sha) : null;
+    if (inLog) return inLog;
+    // Some jobs don't print it. A run that calls the repo's own workflows lists the test merge instead.
+    const merge = r.referenced_workflows?.find((w) => /^refs\/pull\/\d+\/merge$/.test(w.ref ?? ""))?.sha;
+    const parents = merge ? await gh.parents(repo, merge) : [];
+    return parents.length === 2 && parents[1] === r.head_sha ? { sha: parents[0] } : null;
+  };
+  try {
+    const [now, then] = await Promise.all([tested(run, logs?.after), tested(base, logs?.before)]);
+    if (now === "own") return null;
+    if (!now || !then || then === "own") return unknown;
+    if (now.sha === then.sha) return { branch, state: "same", changes: null };
+    const c = await gh.compare(repo, then.sha, now.sha);
+    // Anything but "ahead" means it didn't simply move forward, for example if the pull request was retargeted.
+    return c.status === "ahead" && c.total_commits > 0 ? { branch, state: "moved", changes: summariseChanges(c) } : unknown;
+  } catch {
+    return unknown;
+  }
 }
 
 /**
@@ -475,10 +569,13 @@ export function explainText(e: Explained, c: Colours, width = 100, now = Date.no
         if (f.passedOnRerun) facts.push(`passed on re-run ${f.passedOnRerun}×`);
         if (f.firstSeen) facts.push(`first seen ${ago(f.firstSeen, now)}`);
         out.push(`     ${label("Historical pattern")} ${c.dim("·")} ${facts.join(c.dim(" · "))}`);
+      } else if (!e.history.earlier) {
+        // "Started here" and "New" both need something from before this run to be true.
+        out.push(`     ${label("Unknown")} ${c.dim("·")} ${nothingEarlier(f)}`);
       } else if (f.laterCommits) {
         out.push(`     ${c.red("Started here")} ${c.dim("·")} then on ${plural(f.laterCommits, "later commit")}`);
       } else {
-        out.push(`     ${c.red("New")} ${c.dim("·")} not seen on any other commit`);
+        out.push(`     ${c.red("New")} ${c.dim("·")} not seen on any earlier commit`);
       }
       if (f.sameBranchCommits) out.push(`     ${c.dim(sameBranchNote(f.sameBranchCommits))}`);
       if (f.sameTestCommits) out.push(`     ${c.dim(sameTestNote(f.sameTestCommits))}`);
@@ -511,16 +608,7 @@ export function explainText(e: Explained, c: Colours, width = 100, now = Date.no
           : `  ${label("Confirmed")} ${c.dim("·")} Same runner image as the passed run: ${runnerText(e.runner)} ${job}`,
       );
     }
-    if (b.sha === r.sha) out.push("  No code changed: it ran on the same commit.", "");
-    else if (!e.changes) out.push(`  ${label("Unknown")} ${c.dim("·")} ${e.changesProblem ?? "Couldn't read the changes."}`, "");
-    else {
-      const ch = e.changes;
-      out.push(c.dim(`  ${changeCount(ch)}`));
-      const note = fromBaseNote(ch);
-      if (note) out.push(`  ${note}`);
-      if (ch.rebased) {
-        out.push(`  ${label("Unknown")} ${c.dim("·")} This branch was rebased or updated from another branch since that run, so the list includes commits from elsewhere.`);
-      }
+    const list = (ch: Changes) => {
       if (ch.totalCommits > MANY_COMMITS) out.push(c.dim("  A lot changed between the two runs, so treat these as weak clues."));
       const factors = factorLines(ch);
       for (const x of factors.slice(0, MAX_FACTORS)) out.push(`  ${label("Possible factor")} ${c.dim("·")} ${x}`);
@@ -528,12 +616,33 @@ export function explainText(e: Explained, c: Colours, width = 100, now = Date.no
       if (!factors.length) out.push(c.dim("  No dependency, lockfile or workflow changes."));
       for (const x of ch.commits.slice(0, 5)) out.push(`  ${c.dim(x.sha)} ${cut(x.message, w - 30)} ${c.dim(`(${x.author})`)}`);
       if (ch.totalCommits > 5) out.push(c.dim(`  …and ${ch.totalCommits - 5} more commits`));
+    };
+    if (b.sha === r.sha) out.push(e.target ? "  This pull request's own code didn't change: both runs used the same commit." : "  No code changed: it ran on the same commit.", "");
+    else if (!e.changes) out.push(`  ${label("Unknown")} ${c.dim("·")} ${e.changesProblem ?? "Couldn't read the changes."}`, "");
+    else {
+      const ch = e.changes;
+      out.push(c.dim(`  ${changeCount(ch)}`));
+      const note = fromBaseNote(ch, e.target);
+      if (note) out.push(`  ${note}`);
+      if (ch.rebased) {
+        out.push(`  ${label("Unknown")} ${c.dim("·")} This branch was rebased or updated from another branch since that run, so the list includes commits from elsewhere.`);
+      }
+      if (ch.totalCommits || !e.target) list(ch);
+      out.push("");
+    }
+    if (e.target) {
+      const t = e.target;
+      out.push(c.bold(`WHAT CHANGED ON ${t.branch}`));
+      if (t.state === "moved") {
+        out.push(`  ${targetNote(t)}`);
+        list(t.changes!);
+      } else out.push(`  ${label(t.state === "same" ? "Confirmed" : "Unknown")} ${c.dim("·")} ${targetNote(t)}`);
       out.push("");
     }
   }
 
   const h = e.history;
-  if (h.from && h.to) out.push(c.dim(`History read: ${plural(h.runsRead, "failed run")}, ${day(h.from)} to ${day(h.to)}. Anything older isn't counted.`));
+  if (h.from && h.to) out.push(c.dim(`History read: ${plural(h.runsRead, "failed run")}, ${day(h.from)} to ${day(h.to)}. Anything outside those dates isn't counted.`));
   out.push(c.dim("Patterns, not proof. Check the evidence before you rely on it."), "");
   return out.join("\n");
 }

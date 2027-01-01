@@ -19,6 +19,8 @@ export type Run = {
   pull_requests?: PullRequest[];
   /** The repo the commit came from: a fork, for pull requests from outside contributors. */
   head_repository?: { full_name: string; owner: { login: string } } | null;
+  /** Other workflows this run called. For a pull request, `ref` is refs/pull/<n>/merge for the repo's own ones. */
+  referenced_workflows?: { path: string; sha: string; ref?: string }[] | null;
 };
 
 export type PullRequest = { number: number; base: { ref: string } };
@@ -102,18 +104,20 @@ export class GitHub {
 
   /**
    * The newest runs, up to `limit`. Optionally only failed or passed ones, one branch, or runs created
-   * on or after `since` (an ISO date). GitHub returns at most 1,000 runs for a filtered search.
+   * from `since` to `until` (ISO dates, both included). GitHub returns at most 1,000 runs for a filtered search.
    */
   async runs(
     repo: string,
-    opts: { limit: number; status?: "failure" | "success"; branch?: string; since?: string },
+    opts: { limit: number; status?: "failure" | "success"; branch?: string; since?: string; until?: string },
   ): Promise<Run[]> {
     const runs: Run[] = [];
     for (let page = 1; runs.length < opts.limit; page++) {
       const q = new URLSearchParams({ per_page: String(Math.min(100, opts.limit)), page: String(page) });
       if (opts.status) q.set("status", opts.status);
       if (opts.branch) q.set("branch", opts.branch);
-      if (opts.since) q.set("created", `>=${opts.since}`);
+      if (opts.since && opts.until) q.set("created", `${opts.since}..${opts.until}`);
+      else if (opts.since) q.set("created", `>=${opts.since}`);
+      else if (opts.until) q.set("created", `<=${opts.until}`);
       const { workflow_runs } = await this.api<{ workflow_runs: Run[] }>(`/repos/${repo}/actions/runs?${q}`);
       runs.push(...workflow_runs);
       if (workflow_runs.length < Math.min(100, opts.limit)) break;
@@ -189,6 +193,12 @@ export class GitHub {
   /** What changed between two commits: the commits in between and the files they touched. */
   compare(repo: string, base: string, head: string): Promise<Comparison> {
     return this.api<Comparison>(`/repos/${repo}/compare/${base}...${head}?per_page=100`);
+  }
+
+  /** The commits a commit was made from. A pull request's test merge lists the branch it merges into first. */
+  async parents(repo: string, sha: string): Promise<string[]> {
+    const c = await this.api<{ parents: { sha: string }[] }>(`/repos/${repo}/git/commits/${sha}`);
+    return c.parents.map((p) => p.sha);
   }
 
   /**

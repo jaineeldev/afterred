@@ -2,7 +2,7 @@
 // frame and colours as the repo report, and the same rules: nothing is loaded from the internet,
 // everything from a log is escaped, and only links to GitHub are kept.
 
-import { type Explained, type Finding, type Label, MANY_COMMITS, MAX_FACTORS, factorLines, fromBaseNote, gap, num, runnerText, sameBranchNote, sameTestNote } from "./explain.ts";
+import { type Changes, type Explained, type Finding, type Label, MANY_COMMITS, MAX_FACTORS, factorLines, fromBaseNote, gap, nothingEarlier, num, runnerText, sameBranchNote, sameTestNote, targetNote } from "./explain.ts";
 import { esc, href, shell, time } from "./html.ts";
 import { ago, cut, day, plural, tidy } from "./render.ts";
 
@@ -21,7 +21,7 @@ const label = (l: Label) => badge(l, LABEL_CLASS[l]);
 const sep = `<span class="sep">·</span>`;
 const runName = (n: number | null, id: number | null) => (n !== null ? `Run ${num(n)}` : id !== null ? `Run ${id}` : "The last passed run");
 
-function findingRow(f: Finding, i: number, now: number): string {
+function findingRow(f: Finding, i: number, now: number, earlier: boolean): string {
   const n = `<span class="num">${String(i + 1).padStart(2, "0")}</span>`;
   const open = `<a class="open" href="${href(f.url)}">Job log ↗</a>`;
   if (f.unreadable) {
@@ -41,10 +41,12 @@ function findingRow(f: Finding, i: number, now: number): string {
     if (f.passedOnRerun) facts.push(`passed on re-run ${f.passedOnRerun}×`);
     if (f.firstSeen) facts.push(`first seen ${ago(f.firstSeen, now)}`);
     status = `${label("Historical pattern")}<span>${facts.map(esc).join(sep)}</span>`;
+  } else if (!earlier) {
+    status = `${label("Unknown")}<span>${esc(nothingEarlier(f))}</span>`;
   } else if (f.laterCommits) {
     status = `${badge("Started here", "new")}<span>then on ${esc(plural(f.laterCommits, "later commit"))}</span>`;
   } else {
-    status = `${badge("New", "new")}<span>not seen on any other commit</span>`;
+    status = `${badge("New", "new")}<span>not seen on any earlier commit</span>`;
   }
   const step = f.step?.replace(/@[0-9a-f]{40}\b/, "");
   const where = [step ? `<span>in <code>${esc(step)}</code></span>` : "", `<span>${esc(f.jobName)}</span>`].filter(Boolean);
@@ -92,7 +94,7 @@ function trail(e: Explained): string {
   const between = [
     b.sha === r.sha ? "same commit" : ch ? plural(ch.totalCommits, "commit") : null,
     ch ? (ch.filesCapped ? `${ch.files}+ files` : plural(ch.files, "file")) : null,
-    ch?.fromBase ? `+${ch.fromBase.commits} from ${ch.fromBase.branch}` : null,
+    e.target?.state === "moved" ? `+${e.target.changes!.totalCommits} on ${e.target.branch}` : e.target?.state !== "same" && ch?.fromBase ? `+${ch.fromBase.commits} from ${ch.fromBase.branch}` : null,
     gap(b.createdAt, r.createdAt),
   ].filter(Boolean) as string[];
   return `
@@ -103,38 +105,57 @@ function trail(e: Explained): string {
       </div>`;
 }
 
+/** Possible factors, then the newest commits. The author's name stays small: it's who to ask, not who to blame. */
+function changeList(repo: string, ch: Changes): string {
+  const weak = ch.totalCommits > MANY_COMMITS ? `<p class="hint">A lot changed between the two runs, so treat these as weak clues.</p>` : "";
+  const factors = factorLines(ch);
+  const factorList = factors.length
+    ? `<ul class="factors">${factors
+        .slice(0, MAX_FACTORS)
+        .map((x) => `<li>${label("Possible factor")}<code>${esc(x)}</code></li>`)
+        .join("")}${factors.length > MAX_FACTORS ? `<li class="hint">…and ${factors.length - MAX_FACTORS} more</li>` : ""}</ul>`
+    : `<p class="plain">No dependency, lockfile or workflow changes.</p>`;
+  const commits = ch.commits.length
+    ? `<ul class="commits">${ch.commits
+        .slice(0, 5)
+        .map(
+          (x) =>
+            `<li><a href="${href(`https://github.com/${repo}/commit/${x.sha}`)}"><code>${esc(x.sha)}</code></a><span class="msg">${esc(cut(x.message, 90))}</span><span class="who">${esc(x.author)}</span></li>`,
+        )
+        .join("")}${ch.totalCommits > 5 ? `<li class="hint">…and ${ch.totalCommits - 5} more commits</li>` : ""}</ul>`
+    : "";
+  return `${weak}${factorList}${commits}`;
+}
+
+/** What changed on the branch a pull request merges into. */
+function targetSection(e: Explained): string {
+  const t = e.target;
+  if (!t) return "";
+  const body = t.state === "moved"
+    ? `<p class="plain note">${esc(targetNote(t))}</p>${changeList(e.repo, t.changes!)}`
+    : `<p class="facts">${label(t.state === "same" ? "Confirmed" : "Unknown")}<span>${esc(targetNote(t))}</span></p>`;
+  return `
+    <section>
+      <header class="sh"><h2>What changed on ${esc(t.branch)}</h2></header>
+      ${body}
+    </section>`;
+}
+
 function changesSection(e: Explained): string {
   const b = e.baseline!;
   const r = e.run;
   let body: string;
-  if (b.sha === r.sha) body = `<p class="plain">No code changed: both runs used the same commit.</p>`;
+  if (b.sha === r.sha) body = `<p class="plain">${e.target ? "This pull request's own code didn't change" : "No code changed"}: both runs used the same commit.</p>`;
   else if (!e.changes) body = `<p class="facts">${label("Unknown")}<span>${esc(e.changesProblem ?? "Couldn't read the changes.")}</span></p>`;
   else {
     const ch = e.changes;
     const notes: string[] = [];
-    const note = fromBaseNote(ch);
+    const note = fromBaseNote(ch, e.target);
     if (note) notes.push(`<p class="plain note">${esc(note)}</p>`);
     if (ch.rebased) {
       notes.push(`<p class="facts">${label("Unknown")}<span>This branch was rebased or updated from another branch since that run, so the list includes commits from elsewhere.</span></p>`);
     }
-    if (ch.totalCommits > MANY_COMMITS) notes.push(`<p class="hint">A lot changed between the two runs, so treat these as weak clues.</p>`);
-    const factors = factorLines(ch);
-    const factorList = factors.length
-      ? `<ul class="factors">${factors
-          .slice(0, MAX_FACTORS)
-          .map((x) => `<li>${label("Possible factor")}<code>${esc(x)}</code></li>`)
-          .join("")}${factors.length > MAX_FACTORS ? `<li class="hint">…and ${factors.length - MAX_FACTORS} more</li>` : ""}</ul>`
-      : `<p class="plain">No dependency, lockfile or workflow changes.</p>`;
-    const commits = ch.commits.length
-      ? `<ul class="commits">${ch.commits
-          .slice(0, 5)
-          .map(
-            (x) =>
-              `<li><a href="${href(`https://github.com/${e.repo}/commit/${x.sha}`)}"><code>${esc(x.sha)}</code></a><span class="msg">${esc(cut(x.message, 90))}</span><span class="who">${esc(x.author)}</span></li>`,
-          )
-          .join("")}${ch.totalCommits > 5 ? `<li class="hint">…and ${ch.totalCommits - 5} more commits</li>` : ""}</ul>`
-      : "";
-    body = `${notes.join("")}${factorList}${commits}`;
+    body = `${notes.join("")}${ch.totalCommits || !e.target ? changeList(e.repo, ch) : ""}`;
   }
   const rc = e.runner;
   const runner = rc
@@ -164,7 +185,7 @@ export function explainHtml(e: Explained, now = Date.now()): string {
     parts.push(`
     <section>
       <header class="sh"><h2>What failed <span class="count">${e.findings.length}</span></h2></header>
-      <ol class="rows">${e.findings.map((f, i) => findingRow(f, i, now)).join("")}</ol>
+      <ol class="rows">${e.findings.map((f, i) => findingRow(f, i, now, e.history.earlier)).join("")}</ol>
     </section>`);
   }
 
@@ -192,7 +213,7 @@ export function explainHtml(e: Explained, now = Date.now()): string {
       </header>
       ${trail(e)}
     </section>`);
-      parts.push(changesSection(e));
+      parts.push(changesSection(e), targetSection(e));
     }
   }
 
@@ -211,7 +232,7 @@ export function explainHtml(e: Explained, now = Date.now()): string {
     heading: runName(r.number, r.id),
     meta: meta.join(" · "),
     main: parts.join(""),
-    notes: h.from && h.to ? [`History read: ${plural(h.runsRead, "failed run")}, ${day(h.from)} to ${day(h.to)}. Anything older isn't counted.`] : [],
+    notes: h.from && h.to ? [`History read: ${plural(h.runsRead, "failed run")}, ${day(h.from)} to ${day(h.to)}. Anything outside those dates isn't counted.`] : [],
     now,
     css: CSS,
   });
@@ -235,7 +256,7 @@ const CSS = `
 .hwords { margin-left: 8px; font: 12px var(--mono); color: var(--muted); }
 
 .badge.confirmed { color: var(--pass); border-color: var(--pass-line); }
-.badge.history { color: var(--amber); border-color: var(--amber-line); }
+.badge.history { display: inline; margin: 0; color: var(--amber); border-color: var(--amber-line); }
 .badge.factor { color: var(--purple); border-color: var(--purple-line); }
 .badge.unknown { color: var(--muted); border-color: var(--line-2); }
 .badge.new { color: var(--fail); border-color: var(--fail-line); }
