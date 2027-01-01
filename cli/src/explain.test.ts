@@ -93,7 +93,7 @@ test("each failed job is matched against earlier and later commits in the histor
   assert.equal(f[3].unreadable, "missing");
 });
 
-const finding = (x: Partial<Finding>): Finding => ({
+const finding = (x: Partial<Finding> = {}): Finding => ({
   jobName: "test", url: "", step: null, lines: ["Error: boom"], unreadable: null, earlierCommits: 0, laterCommits: 0, passedOnRerun: 0, firstSeen: null, ...x,
 });
 

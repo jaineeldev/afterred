@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { worksOnSomethingElse } from "./baseline.ts";
 import { type Extracted, extract, fingerprint, hasError, knockOn, split } from "./fingerprint.ts";
-import type { GitHub, Run } from "./github.ts";
+import type { ApiJob, GitHub, Run } from "./github.ts";
 
 export type Failure = {
   runId: number;
@@ -18,9 +18,9 @@ export type Failure = {
   jobId: number;
   jobName: string;
   url: string;
-  /** This attempt failed, and the next attempt of the same run passed with no code change. */
+  /** The job failed in this attempt, and passed when the same run was tried again with no code change. */
   passedOnRerun: boolean;
-  /** Another run of the same workflow and event passed on this exact commit, so the code alone doesn't explain it. */
+  /** The same job passed in another run of this workflow and event on this exact commit, so the code alone doesn't explain it. */
   passedSameCommit?: boolean;
   /** What the log says went wrong, or null when there's no log to read. */
   extracted: Extracted | null;
@@ -38,7 +38,7 @@ export type Group = {
   commits: number;
   runs: number;
   passedOnRerun: number;
-  /** Failed runs whose commit also passed in another run of the same workflow and event. */
+  /** Failed runs where the same job passed in another run on the same commit. */
   passedSameCommit: number;
   firstSeen: string;
   lastSeen: string;
@@ -175,24 +175,48 @@ export function rerunsToRead(passed: Run[], max: number): Run[] {
 }
 
 /**
- * Marks failures whose commit also passed in another run of the same workflow and event: same code,
- * one red and one green. The event has to match, because a pull request run tests the pull request
- * merged with its base branch, which isn't the same code as a push of that commit. Pure, so it can be tested.
+ * For each failure, the other runs of the same workflow and event that passed on the same commit, in the
+ * order given. Pull request runs are left out. They test the pull request merged with its base branch, which
+ * may have moved on, so the same commit can be different code. A re-run does use the same code, and that's
+ * counted as passedOnRerun. Pure, so it can be tested.
  */
-export function markSameCommitPasses(failures: Failure[], failed: Run[], passed: Run[]): void {
+export function sameCommitRuns(failures: Failure[], failed: Run[], passed: Run[]): Map<Failure, number[]> {
   const key = (r: Run) => `${r.workflow_id ?? r.name}|${r.event}|${r.head_sha}`;
-  const passedBy = new Map<string, Set<number>>();
-  for (const r of passed) if (r.conclusion === "success") passedBy.set(key(r), (passedBy.get(key(r)) ?? new Set()).add(r.id));
-  const failedKey = new Map(failed.map((r) => [r.id, key(r)]));
-  // These runs only list the default branch's newest commit. It isn't what they worked on.
-  const elsewhere = new Set(failed.filter((r) => worksOnSomethingElse(r.event)).map((r) => r.id));
+  const passedBy = new Map<string, number[]>();
+  for (const r of passed) if (r.conclusion === "success") passedBy.set(key(r), [...(passedBy.get(key(r)) ?? []), r.id]);
+  const sameCode = (r: Run) => !worksOnSomethingElse(r.event) && !r.event.startsWith("pull_request");
+  // Runs that work on something else only list the default branch's newest commit. It isn't what they worked on.
+  const failedKey = new Map(failed.filter(sameCode).map((r) => [r.id, key(r)]));
+  const out = new Map<Failure, number[]>();
   for (const f of failures) {
-    if (elsewhere.has(f.runId)) continue;
-    const k = failedKey.get(f.runId);
-    const ids = k ? passedBy.get(k) : undefined;
     // A run that passed on its own re-run is already counted as passedOnRerun, so another run is needed.
-    if (ids && [...ids].some((id) => id !== f.runId)) f.passedSameCommit = true;
+    const ids = (passedBy.get(failedKey.get(f.runId) ?? "") ?? []).filter((id) => id !== f.runId);
+    if (ids.length) out.set(f, ids);
   }
+  return out;
+}
+
+/** Passed runs to open for one failure, and for the whole report, looking for one where its job passed. */
+const PASSES_PER_FAILURE = 3;
+const MAX_PASSES_TO_OPEN = 40;
+
+const passedIn = (jobs: ApiJob[], name: string) => jobs.some((j) => j.name === name && j.conclusion === "success");
+
+/**
+ * Marks failures where the same job passed in another run on the same commit: same code, one red and one
+ * green. The run passing isn't enough, because the job may have been skipped in it or allowed to fail. A
+ * failure that can't be checked is left unmarked, so the report never says more than it knows.
+ */
+export async function markSameCommitPasses(gh: GitHub, repo: string, failures: Failure[], failed: Run[], passed: Run[]): Promise<void> {
+  const found = sameCommitRuns(failures.filter((f) => hasError(f.extracted)), failed, passed);
+  // Several jobs of one run usually need the same passed run, so each is only opened once.
+  const names = new Map<number, Set<string>>();
+  for (const [f, ids] of found) for (const id of ids.slice(0, PASSES_PER_FAILURE)) names.set(id, (names.get(id) ?? new Set()).add(f.jobName));
+  const jobs = new Map<number, ApiJob[]>();
+  await pool([...names].slice(0, MAX_PASSES_TO_OPEN), PARALLEL, async ([id, wanted]) => {
+    jobs.set(id, await gh.jobs(repo, id, [...wanted]).catch(() => []));
+  });
+  for (const [f, ids] of found) if (ids.some((id) => passedIn(jobs.get(id) ?? [], f.jobName))) f.passedSameCommit = true;
 }
 
 /** The creation time of the oldest run, or null for none. */
@@ -254,7 +278,12 @@ export async function check(gh: GitHub, repo: string, opts: CheckOptions): Promi
 
   await pool(tasks, PARALLEL, async ({ run, attempt, passedOnRerun }) => {
     try {
-      const jobs = await gh.failedJobs(repo, run, attempt, opts.jobs);
+      let jobs = await gh.failedJobs(repo, run, attempt, opts.jobs);
+      if (passedOnRerun && jobs.length) {
+        // The run passed in the end, but this job may have been allowed to fail again, or been skipped.
+        const final = await gh.jobs(repo, run.id, jobs.map((j) => j.name));
+        jobs = jobs.filter((j) => passedIn(final, j.name));
+      }
       for (const job of jobs) {
         const cached = cache.get(job.id);
         const read = cached ? { extracted: cached } : await readLog(gh, repo, job.id);
@@ -280,7 +309,7 @@ export async function check(gh: GitHub, repo: string, opts: CheckOptions): Promi
   });
 
   if (opts.cache) saveCache(repo, cache);
-  markSameCommitPasses(failures, failed, passed);
+  await markSameCommitPasses(gh, repo, failures, failed, passed);
   return group(repo, opts.branch, failures, failed.length, reruns.length);
 }
 

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { passedOnSameCommit, pickBaseline, pickFromTarget } from "./baseline.ts";
-import { type Failure, markSameCommitPasses } from "./check.ts";
+import { type Failure, sameCommitRuns } from "./check.ts";
 import { type Explained, baselineNote, noBaseline, sameCodeNote } from "./explain.ts";
 import { GitHub, type PullRequest, type Run } from "./github.ts";
 
@@ -69,8 +69,7 @@ test("a pass on the same commit says nothing for runs started by another run, an
     const r = { ...failed, event };
     assert.equal(await passedOnSameCommit(gh([run(99, 29, { event })], {}), "acme/shop", r, ["test"]), null, event);
     const f = { runId: 100, headSha: "same" } as Failure;
-    markSameCommitPasses([f], [{ ...r, head_sha: "same" }], [run(99, 29, { event, head_sha: "same" })]);
-    assert.equal(f.passedSameCommit, undefined, event);
+    assert.equal(sameCommitRuns([f], [{ ...r, head_sha: "same" }], [run(99, 29, { event, head_sha: "same" })]).size, 0, event);
   }
 });
 

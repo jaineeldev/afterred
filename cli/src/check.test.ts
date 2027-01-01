@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { type Failure, group, markSameCommitPasses } from "./check.ts";
-import type { Run } from "./github.ts";
+import { GitHub, type Run } from "./github.ts";
 import { facts, headline, markdown, text } from "./render.ts";
 
 const NOW = Date.parse("2026-11-30T12:00:00Z");
@@ -127,6 +127,7 @@ test("re-runs are found across the same days as the failed runs, not just the ne
     "2026-11-29T10:00:03.1Z Error: connect ECONNRESET 127.0.0.1:5432",
     "2026-11-29T10:00:04.1Z ##[error]Process completed with exit code 1.",
   ].join("\n");
+  let final = "success";
   const asked: { status?: string; since?: string }[] = [];
   const gh = {
     runs: async (_repo: string, o: { status?: string; since?: string }) => {
@@ -136,6 +137,7 @@ test("re-runs are found across the same days as the failed runs, not just the ne
     failedJobs: async (_repo: string, r: { id: number }, attempt: number) => [
       { id: r.id * 10 + attempt, name: "test", conclusion: "failure", html_url: `https://github.com/acme/shop/actions/runs/${r.id}/job/1` },
     ],
+    jobs: async () => [{ id: 1, name: "test", conclusion: final, html_url: "" }],
     log: async () => log,
   };
   const r = await check(gh as never, "acme/shop", { runs: 50, jobs: 3, branch: null, cache: false });
@@ -145,6 +147,12 @@ test("re-runs are found across the same days as the failed runs, not just the ne
   assert.equal(r.groups[0].kind, "flaky");
   assert.equal(r.groups[0].passedOnRerun, 1);
   assert.equal(r.runsWithError, 2);
+
+  // The runs passed, but this job was allowed to fail or was skipped in them, so nothing shows it's flaky.
+  for (final of ["failure", "skipped"]) {
+    const [g] = (await check(gh as never, "acme/shop", { runs: 50, jobs: 3, branch: null, cache: false })).groups;
+    assert.deepEqual([g.kind, g.passedOnRerun, g.passedSameCommit, g.commits], ["recurring", 0, 0, 2], final);
+  }
 });
 
 test("only passed runs that needed more than one attempt count as re-runs", async () => {
@@ -189,17 +197,21 @@ const run = (runId: number, sha: string, conclusion: string, extra: Partial<Run>
   created_at: "2026-11-25T09:00:00Z", html_url: "", workflow_id: 7, ...extra,
 });
 
-test("a failure whose commit also passed in another run of the same workflow and event is possibly flaky", () => {
+test("a failure whose commit also passed in another run of the same workflow and event is possibly flaky", async () => {
   const red = failure("a1", 20, TIMEOUT, { runId: 501 });
   const prRed = failure("b2", 22, TIMEOUT, { runId: 502 });
   const otherWorkflow = failure("c3", 24, TYPE_ERROR, { runId: 503 });
   const rerun = failure("d4", 26, TIMEOUT, { runId: 504, passedOnRerun: true });
   const failures = [red, prRed, otherWorkflow, rerun];
-  markSameCommitPasses(
+  const passes = { jobs: async () => [{ id: 1, name: "test", conclusion: "success", html_url: "" }] } as unknown as GitHub;
+  await markSameCommitPasses(
+    passes,
+    "acme/shop",
     failures,
     [run(501, "a1", "failure"), run(502, "b2", "failure", { event: "pull_request" }), run(503, "c3", "failure")],
     [
       run(601, "a1", "success"), // same workflow, event and commit: counts
+      run(605, "b2", "success", { event: "pull_request" }), // main may have moved on, so it may not be the same code
       run(602, "b2", "success"), // a push of the pull request's commit isn't the same code as the pull request run
       run(603, "c3", "success", { workflow_id: 8, name: "Docs" }), // another workflow passing proves nothing
       run(504, "d4", "success", { run_attempt: 2 }), // its own re-run is already counted as passedOnRerun
@@ -217,6 +229,44 @@ test("a failure whose commit also passed in another run of the same workflow and
 
   const once = group("acme/shop", null, [failure("e5", 27, TYPE_ERROR, { passedSameCommit: true })], 1);
   assert.equal(once.groups[0].kind, "flaky", "one commit is enough when that commit also passed");
+});
+
+test("a same-commit pass only counts for the job that failed, and each passed run is opened once", async () => {
+  const opened: number[] = [];
+  const jobsIn: Record<number, [string, string][]> = {
+    701: [["lint", "success"], ["test", "skipped"]],
+    702: [["lint", "success"], ["test", "failure"]], // allowed to fail, so the run still passed
+    703: [["lint", "success"], ["test", "success"]],
+  };
+  const gh = {
+    jobs: async (_: string, id: number) => {
+      opened.push(id);
+      if (!jobsIn[id]) throw new Error("GitHub refused");
+      return jobsIn[id].map(([name, conclusion], i) => ({ id: i, name, conclusion, html_url: "" }));
+    },
+  } as unknown as GitHub;
+  const marked = async (passes: number[]) => {
+    opened.length = 0;
+    const both = [failure("a1", 20, TIMEOUT, { runId: 601 }), failure("a1", 20, TYPE_ERROR, { runId: 601, jobName: "lint" })];
+    await markSameCommitPasses(gh, "acme/shop", both, [run(601, "a1", "failure")], passes.map((id) => run(id, "a1", "success")));
+    return both.map((f) => !!f.passedSameCommit);
+  };
+  assert.deepEqual(await marked([701]), [false, true], "the test job was skipped there");
+  assert.deepEqual(opened, [701], "two jobs, one request");
+  assert.deepEqual(await marked([702]), [false, true], "the test job failed there too");
+  assert.deepEqual(await marked([701, 702, 703]), [true, true], "it did pass in an older one");
+  assert.deepEqual(await marked([999]), [false, false], "a run that can't be read proves nothing");
+});
+
+test("looking for named jobs stops once they're all found", async () => {
+  const pages: string[] = [];
+  const gh = new GitHub("t");
+  (gh as unknown as { api: unknown }).api = async (path: string) => {
+    pages.push(path);
+    return { jobs: Array.from({ length: 30 }, (_, i) => ({ id: i, name: `job ${pages.length}-${i}`, conclusion: "success", html_url: "" })) };
+  };
+  await gh.jobs("acme/shop", 1, ["job 1-3", "job 2-4"]);
+  assert.equal(pages.length, 2);
 });
 
 test("the HTML report gives test failures a plain title and sorts repeats by whether they're still failing", async () => {

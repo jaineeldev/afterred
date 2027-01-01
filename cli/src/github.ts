@@ -145,13 +145,13 @@ export class GitHub {
     return failed.slice(0, limit);
   }
 
-  /** Every job of a run's latest attempt, up to 300. */
-  async jobs(repo: string, runId: number): Promise<ApiJob[]> {
+  /** The jobs of a run's latest attempt, up to 300. With `names`, it stops once it has found them all. */
+  async jobs(repo: string, runId: number, names?: string[]): Promise<ApiJob[]> {
     const all: ApiJob[] = [];
     for (let page = 1; page <= 10; page++) {
       const { jobs } = await this.api<{ jobs: ApiJob[] }>(`/repos/${repo}/actions/runs/${runId}/jobs?filter=latest&per_page=30&page=${page}`);
       all.push(...jobs);
-      if (jobs.length < 30) break;
+      if (jobs.length < 30 || names?.every((n) => all.some((j) => j.name === n))) break;
     }
     return all;
   }

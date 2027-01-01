@@ -244,7 +244,7 @@ export function html(r: Report, now = Date.now(), top = 10): string {
       <p class="claim-note">${esc(otherRuns(r))}</p>` : ""}
       ${r.runsWithError ? `<div class="bar" role="img" aria-label="${esc(`${split.flaky} possibly flaky, ${split.recurring} keep coming back, ${split.once} one commit only`)}">${bar(split.flaky, "nc")}${bar(split.recurring, "rc")}${bar(split.once, "on")}</div>
       <p class="legend"><span><i class="sq nc"></i>${split.flaky} possibly flaky</span><span><i class="sq rc"></i>${split.recurring} keep coming back</span><span><i class="sq on"></i>${split.once} one commit only</span>${live.length ? `<span class="right"><i class="dt"></i>${plural(live.length, "repeat")} failed in the last day</span>` : ""}</p>
-      <p class="explain">Runs are counted once, by the strongest sign: <b>possibly flaky</b> means its error has gone away with no code change at least once (on a re-run, or in another run of the same commit); <b>keeps coming back</b> means the same error on more than one commit; <b>one commit only</b> is the most likely to be caused by that commit.</p>` : ""}
+      <p class="explain">Runs are counted once, by the strongest sign: <b>possibly flaky</b> means the same job passed with no code change at least once (on a re-run, or in another run of the same commit); <b>keeps coming back</b> means the same error on more than one commit; <b>one commit only</b> is the most likely to be caused by that commit.</p>` : ""}
     </section>
 
     ${
