@@ -76,13 +76,17 @@ AfterRed runs **after** GitHub Actions, on your own computer. It doesn't run you
 
 ## What it will look like
 
-![AfterRed run workspace: a verdict card saying Probably not your change above the job timeline and failing log, with findings about what changed on the right](assets/afterred-mockup-main.png)
+![A failed run in AfterRed. It says Probably not your change: the same error failed on 5 earlier commits, and each of them passed when it was re-run. Below are the lines that failed, and on the right the last run that passed and what changed since](assets/afterred-mockup-main.png)
 
-**Run workspace.** The verdict comes first: this failure has happened 7 times in 30 days and usually passes on re-run, so it's probably not your change. Below it, the run compared with the last one that passed, the error in the log, and what changed.
+**A failure it's seen before.** The answer comes first. This error happened on 5 earlier commits and passed each time it was re-run, so it's probably not your change. The evidence, the failing lines and the last run that passed are right there to check.
 
-![AfterRed failure history: one failure's page showing it was seen 7 times in 30 days, a strip of the days it happened, every run it failed in, and what those runs have in common](assets/afterred-mockup-failure.png)
+![A new failure in AfterRed. It says This one looks new. The error, on the left, is joined by a dashed line to the code it points at, on the right, where the line above was just changed](assets/afterred-mockup-new.png)
 
-**Failure history.** Like an issue in Sentry, but for a CI failure: every time it happened, whether a re-run fixed it, and what the runs have in common.
+**A new failure.** When nothing matches, it looks at what changed since the last run that passed. Here the error points at the line right below one you just edited. It's a place to start, not proof.
+
+![One error's history in AfterRed: every time it happened since 31 October, drawn on a timeline with a row for each branch, and a list of the 7 runs saying which ones passed on a re-run](assets/afterred-mockup-failure.png)
+
+**One error's history.** Like an issue in Sentry, but for a CI failure: every time it happened, whether a re-run passed, and what the runs have in common.
 
 *These are concept mockups with sample data. The desktop app isn't built yet.*
 
