@@ -4,6 +4,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { worksOnSomethingElse } from "./baseline.ts";
 import { type Extracted, extract, fingerprint, hasError, knockOn, split } from "./fingerprint.ts";
 import type { GitHub, Run } from "./github.ts";
 
@@ -183,7 +184,10 @@ export function markSameCommitPasses(failures: Failure[], failed: Run[], passed:
   const passedBy = new Map<string, Set<number>>();
   for (const r of passed) if (r.conclusion === "success") passedBy.set(key(r), (passedBy.get(key(r)) ?? new Set()).add(r.id));
   const failedKey = new Map(failed.map((r) => [r.id, key(r)]));
+  // These runs only list the default branch's newest commit. It isn't what they worked on.
+  const elsewhere = new Set(failed.filter((r) => worksOnSomethingElse(r.event)).map((r) => r.id));
   for (const f of failures) {
+    if (elsewhere.has(f.runId)) continue;
     const k = failedKey.get(f.runId);
     const ids = k ? passedBy.get(k) : undefined;
     // A run that passed on its own re-run is already counted as passedOnRerun, so another run is needed.

@@ -130,7 +130,7 @@ function fakeGitHub(): GitHub {
     defaultBranch: async () => "main",
     jobs: async (_: string, run: number) => [{ id: run * 10, name: "test (ubuntu)", conclusion: "success", html_url: "" }],
     run: async (_: string, n: number) => failed.find((r) => r.id === n)!,
-    passedRun: async (_: string, _run: Run, filter: object) => ("sha" in filter ? null : base),
+    passedRuns: async (_: string, _run: Run, filter: object) => ("sha" in filter ? [] : [base]),
     compare: async () => ({
       total_commits: 1,
       commits: [{ sha: "c3c3c3c3", commit: { message: "Bump @prisma/client to 6.2.0", author: { name: "Al" } }, author: { login: "al" } }],
@@ -150,7 +150,7 @@ test("explaining a run puts the verdict first, then the evidence, the baseline a
   assert.match(out, /AfterRed check · acme\/shop · run #1842/);
   assert.ok(out.indexOf("Probably not your change") < out.indexOf("WHAT FAILED"), "verdict first");
   assert.match(out, /Historical pattern · 2 earlier commits/);
-  assert.match(out, /Run #1838: the last run of "CI" on main \(push\) that passed before this one, 1 day earlier\./);
+  assert.match(out, /Run #1838, 1 day earlier\. The last run of "CI" on main \(push\)\s+that passed before this one\./);
   assert.match(out, /Possible factor · @prisma\/client 6\.1\.0 → 6\.2\.0 \(package\.json\)/);
   assert.match(out, /Possible factor · pnpm-lock\.yaml changed/);
   assert.match(out, /Possible factor · Runner image changed: ubuntu-26\.04 20261116\.202\.1 → 20261122\.9\.1 \(test \(ubuntu\)\)/);
@@ -364,11 +364,11 @@ test("a fork's pull request is found by the fork's owner and branch, since GitHu
     created_at: at(28), html_url: "", pull_requests: [], head_repository: { full_name: "someone/vite", owner: { login: "someone" } },
   };
   assert.deepEqual(await gh.pullRequest("vitejs/vite", run), { number: 22981, base: { ref: "main" } });
-  assert.deepEqual(asked, ["/repos/vitejs/vite/pulls?state=all&head=someone%3Afeat%2Foverlay-copy-button&per_page=1"]);
+  assert.deepEqual(asked, ["/repos/vitejs/vite/pulls?state=all&head=someone%3Afeat%2Foverlay-copy-button&sort=created&direction=desc&per_page=30"]);
 
-  assert.deepEqual(await gh.pullRequest("vitejs/vite", { ...run, pull_requests: [{ number: 5, base: { ref: "dev" } }] }), { number: 5, base: { ref: "dev" } }, "same-repo branches use the run's own field");
+  assert.deepEqual(await gh.pullRequest("vitejs/vite", { ...run, pull_requests: [{ number: 5, base: { ref: "dev" } }] }), { number: 5, base: { ref: "dev" } }, "the run's own pull request wins");
   assert.equal(await gh.pullRequest("vitejs/vite", { ...run, event: "push" }), null, "pushes aren't pull requests");
-  assert.equal(asked.length, 1, "neither of those asks GitHub");
+  assert.equal(asked.length, 2, "a push doesn't ask GitHub");
 });
 
 test("a run that only failed on a missing artifact is called a knock-on failure", () => {
@@ -485,13 +485,13 @@ async function pullRequestOn(now: string | null, then: string | null, o: { event
   const before = o.sameCommit ? PR2 : PR1;
   const common = { event: o.event ?? "pull_request", head_branch: "feat/x", pull_requests: [{ number: 7, base: { ref: "main" } }] };
   const run = { ...(await gh.run("acme/shop", 1842)), ...common, head_sha: PR2 };
-  const base = { ...(await gh.passedRun("acme/shop", run, {})), ...common, head_sha: before };
+  const base = { ...((await gh.passedRuns("acme/shop", run, {}))[0]), ...common, head_sha: before };
   const oldLog = gh.log;
   const asked: string[] = [];
   gh.run = async () => run;
   const other = { ...run, id: 1700, head_sha: "f".repeat(40), head_branch: "feat/y", created_at: at(20) };
   gh.runs = async (_: string, q: { status?: string }) => (q.status === "failure" ? [run, other] : []);
-  gh.passedRun = async (_: string, __: Run, f: object) => ("sha" in f ? null : base);
+  gh.passedRuns = async (_: string, __: Run, f: object) => ("sha" in f ? [] : [base]);
   gh.log = async (r: string, job: number) => {
     if (job === 17000) return "##[group]Run lint\nlint\n##[endgroup]\nError: something else entirely\n##[error]Process completed with exit code 1.";
     const [pr, main] = job === 18380 ? [before, then] : [PR2, now];
@@ -608,4 +608,105 @@ test("with nothing from before the run to compare with, an error is never called
     assert.ok(page.includes("nothing from before this run to compare with"));
     assert.doesNotMatch(page, /New failure|Started here|Not seen before/);
   }
+});
+
+/** A pull request with no passed run of its own, and a push to main that passed on `passedOn`. */
+async function firstRun(passedOn: string, o: { job?: string; merged?: boolean } = {}) {
+  const base = await pullRequestOn(MAIN2, MAIN1);
+  const gh = base.gh;
+  const push = { ...base.run, id: 1838, run_number: 1838, event: "push", head_branch: "main", head_sha: passedOn, conclusion: "success", created_at: at(27) };
+  gh.passedRuns = async (_: string, __: Run, f: { event: string; branch?: string }) => (f.event === "push" && f.branch === "main" ? [push] : []);
+  gh.jobs = async (_: string, run: number) => [{ id: run * 10, name: o.job ?? "test (ubuntu)", conclusion: "success", html_url: "" }];
+  const compare = gh.compare;
+  gh.compare = async (r: string, a: string, b: string) => (o.merged && a === "main" ? { status: "behind", total_commits: 0, commits: [], files: [] } : compare(r, a, b));
+  const e = await explain(gh as unknown as GitHub, "acme/shop", 1842, { runs: 50, cache: false });
+  return { e, text: explainText(e, NO_COLOURS, 140, NOW).replace(/\s+/g, " "), page: explainHtml(e, NOW) };
+}
+
+test("a pull request with no pass of its own is compared with main's last pass, and says so", async () => {
+  const { e, text, page } = await firstRun(MAIN1);
+  assert.equal(e.baseline?.onTarget, "main");
+  assert.equal(e.changes?.commits[0].message, "Fix cart");
+  assert.equal(e.target?.state, "moved", "main's new commits since that pass are listed separately");
+  for (const out of [text, page]) {
+    assert.match(out, /No earlier run of ["“]CI["”] passed for this pull request, so it(?:'|&#39;)s compared with the last passed run on main\./);
+    assert.match(out, /Everything in this pull request is listed/);
+    assert.match(out, /2 new commits on main were part of this run but not the passed one/);
+  }
+  assert.match(page, /passed on main ·/);
+});
+
+test("if main passed on the version this run tested, only the pull request is different", async () => {
+  const { e, text } = await firstRun(MAIN2);
+  assert.equal(e.target?.state, "same");
+  assert.match(text, /main was the same in both runs/);
+});
+
+test("main's pass isn't used if the failed job didn't run there", async () => {
+  const { e, text, page } = await firstRun(MAIN1, { job: "another job" });
+  assert.equal(e.baseline, null);
+  for (const out of [text, page]) assert.match(out, /for pull request #7, or on the branch it merges into, had the failed job passing\. There(?:'|&#39;)s nothing reliable to compare with/);
+});
+
+test("a pull request that was merged since still lists its commits", async () => {
+  assert.equal((await firstRun(MAIN1, { merged: true })).e.changes?.totalCommits, 2, "everything since the passed run");
+  const { gh } = await pullRequestOn(MAIN1, MAIN1);
+  const compare = gh.compare;
+  gh.compare = async (r: string, a: string, b: string) => (a === "main" ? { status: "behind", total_commits: 0, commits: [], files: [] } : compare(r, a, b));
+  const e = await explain(gh as unknown as GitHub, "acme/shop", 1842, { runs: 50, cache: false });
+  assert.equal(e.changes?.totalCommits, 1);
+  assert.doesNotMatch(explainText(e, NO_COLOURS, 140, NOW), /None of this pull request's own commits/);
+});
+
+/** A pull request whose lint error names src/cart.ts:12, a line it added. `onMain` is what main changed since it branched. */
+async function pointing(o: { onMain?: string[]; behind?: number; seenBefore?: boolean; line?: number } = {}) {
+  const { gh } = await pullRequestOn(MAIN1, MAIN1);
+  const asked: string[] = [];
+  const error = `src/cart.ts:${o.line ?? 12}:5: Use toStrictEqual.`;
+  const lint = `##[group]Run npm run lint\nnpm run lint\n##[endgroup]\n##[error]${error}\n##[error]Process completed with exit code 1.`;
+  const old = gh.log;
+  gh.log = async (r: string, job: number) => (job === 18420 || (o.seenBefore && job === 17000) ? `HEAD is now at 99ce29a Merge ${PR2} into ${MAIN1}\n${lint}` : old(r, job));
+  const cart = { filename: "src/cart.ts", status: "modified", patch: "@@ -11,1 +11,2 @@\n const a = 1;\n+const <b> = 2;" };
+  gh.compare = async (_: string, a: string, b: string) => {
+    asked.push(`${a[0]}...${b[0]}`);
+    if (a === PR2) return { total_commits: 1, commits: [], files: (o.onMain ?? []).map((f) => file(f)) };
+    return { status: "ahead", behind_by: o.behind ?? 3, total_commits: 1, commits: [commit("p2p2p2p2", "Fix cart")], files: [cart] };
+  };
+  const e = await explain(gh as unknown as GitHub, "acme/shop", 1842, { runs: 50, cache: false });
+  return { e, asked, text: explainText(e, NO_COLOURS, 140, NOW), page: explainHtml(e, NOW) };
+}
+
+test("an error that names a changed line leads the verdict, and the line is shown escaped", async () => {
+  const { e, text, page } = await pointing();
+  assert.equal(e.findings[0].pointsAt?.level, "line");
+  assert.match(e.verdict.reason, /The error points at cart\.ts:12, a line this pull request changed\./);
+  assert.doesNotMatch(e.verdict.reason, /Start with what changed|runner image/);
+  assert.match(text, /Possible factor · The error points at src\/cart\.ts:12/);
+  assert.match(text, /\+ const <b> = 2;/);
+  assert.ok(page.includes("const &lt;b&gt; = 2;"));
+  assert.ok(page.includes(`https://github.com/acme/shop/blob/${PR2}/src/cart.ts#L12`));
+  assert.doesNotMatch(`${text}${page}`, /caused by|because of this line|your fault/i);
+});
+
+test("if main changed the same file, its line numbers may have moved, so only the file is named", async () => {
+  const { e, asked } = await pointing({ onMain: ["src/cart.ts"] });
+  assert.equal(e.findings[0].pointsAt?.level, "file");
+  assert.equal(e.findings[0].pointsAt?.code, null);
+  assert.doesNotMatch(e.verdict.reason, /points at/);
+  assert.ok(asked.includes("b...m"), "asked what main changed");
+  const upToDate = await pointing({ behind: 0 });
+  assert.equal(upToDate.e.findings[0].pointsAt?.level, "line");
+  assert.ok(!upToDate.asked.includes("b...m"), "nothing to ask when the branch is up to date");
+});
+
+test("an error seen before that also names a changed line says to check the change too", async () => {
+  const { e } = await pointing({ seenBefore: true });
+  assert.equal(e.verdict.title, "Probably not your change");
+  assert.match(e.verdict.reason, /But check your change too: the error points at cart\.ts:12, a line this pull request changed\./);
+});
+
+test("an error on a line nobody changed doesn't lead the verdict", async () => {
+  const { e } = await pointing({ line: 40 });
+  assert.equal(e.findings[0].pointsAt?.level, "file");
+  assert.match(e.verdict.reason, /Start with what changed\./);
 });

@@ -2,7 +2,8 @@
 // frame and colours as the repo report, and the same rules: nothing is loaded from the internet,
 // everything from a log is escaped, and only links to GitHub are kept.
 
-import { type Changes, type Explained, type Finding, type Label, MANY_COMMITS, MAX_FACTORS, factorLines, fromBaseNote, gap, nothingEarlier, num, runnerText, sameBranchNote, sameTestNote, targetNote } from "./explain.ts";
+import { type Changes, type Explained, type Finding, type Label, MANY_COMMITS, MAX_FACTORS, baselineNote, baselineReason, factorLines, fromBaseNote, gap, noBaseline, nothingEarlier, num, runnerText, sameBranchNote, sameCodeNote, sameTestNote, targetNote } from "./explain.ts";
+import { placeOf, pointerNote } from "./pointer.ts";
 import { esc, href, shell, time } from "./html.ts";
 import { ago, cut, day, plural, tidy } from "./render.ts";
 
@@ -21,7 +22,20 @@ const label = (l: Label) => badge(l, LABEL_CLASS[l]);
 const sep = `<span class="sep">·</span>`;
 const runName = (n: number | null, id: number | null) => (n !== null ? `Run ${num(n)}` : id !== null ? `Run ${id}` : "The last passed run");
 
-function findingRow(f: Finding, i: number, now: number, earlier: boolean): string {
+/** The changed file or line an error points at, linked to GitHub, with the line itself when it's known. */
+function pointsAt(f: Finding, repo: string, sha: string, target: string): string {
+  const p = f.pointsAt;
+  if (!p) return "";
+  const url = `https://github.com/${repo}/blob/${sha}/${p.path.split("/").map(encodeURIComponent).join("/")}${p.line === null ? "" : `#L${p.line}`}`;
+  // The run's commit doesn't have main's newest version of a file, so that one isn't linked.
+  const place = `<code>${esc(placeOf(p))}</code>`;
+  const note = esc(pointerNote(p, target, "\0")).replace("\0", () => (p.by === "target" ? place : `<a href="${href(url)}">${place}</a>`));
+  return `
+        <p class="facts points">${label("Possible factor")}<span>${note}</span></p>${p.code ? `
+        <pre class="changed"><span aria-hidden="true">+ </span>${esc(cut(p.code, 160))}</pre>` : ""}`;
+}
+
+function findingRow(f: Finding, i: number, now: number, earlier: boolean, repo: string, sha: string, target: string): string {
   const n = `<span class="num">${String(i + 1).padStart(2, "0")}</span>`;
   const open = `<a class="open" href="${href(f.url)}">Job log ↗</a>`;
   if (f.unreadable) {
@@ -55,7 +69,7 @@ function findingRow(f: Finding, i: number, now: number, earlier: boolean): strin
       <div class="body">
         <p class="err">${esc(tidy(f.lines[0]))}</p>
         ${f.lines[1] ? `<p class="err more">${esc(tidy(f.lines[1]))}</p>` : ""}
-        <p class="facts">${status}</p>
+        <p class="facts">${status}</p>${pointsAt(f, repo, sha, target)}
         ${f.sameBranchCommits ? `<p class="same-test">${esc(sameBranchNote(f.sameBranchCommits))}</p>` : ""}
         ${f.sameTestCommits ? `<p class="same-test">${esc(sameTestNote(f.sameTestCommits))}</p>` : ""}
         <p class="where">${where.join(sep)}${open}</p>
@@ -99,7 +113,7 @@ function trail(e: Explained): string {
   ].filter(Boolean) as string[];
   return `
       <div class="trail">
-        <a class="stop" href="${href(b.url)}"><span class="pip pass"></span><b>${esc(runName(b.number, null))}</b><span>passed · ${esc(time(b.createdAt))}</span></a>
+        <a class="stop" href="${href(b.url)}"><span class="pip pass"></span><b>${esc(runName(b.number, null))}</b><span>passed${b.onTarget ? ` on ${esc(b.onTarget)}` : ""} · ${esc(time(b.createdAt))}</span></a>
         <div class="gap"><span>${esc(between.join(" · "))}</span></div>
         <a class="stop" href="${href(r.url)}"><span class="pip fail"></span><b>${esc(runName(r.number, r.id))}</b><span>failed · ${esc(time(r.createdAt))}</span></a>
       </div>`;
@@ -145,12 +159,12 @@ function changesSection(e: Explained): string {
   const b = e.baseline!;
   const r = e.run;
   let body: string;
-  if (b.sha === r.sha) body = `<p class="plain">${e.target ? "This pull request's own code didn't change" : "No code changed"}: both runs used the same commit.</p>`;
+  if (b.sha === r.sha) body = `<p class="plain">${esc(sameCodeNote(e))}</p>`;
   else if (!e.changes) body = `<p class="facts">${label("Unknown")}<span>${esc(e.changesProblem ?? "Couldn't read the changes.")}</span></p>`;
   else {
     const ch = e.changes;
     const notes: string[] = [];
-    const note = fromBaseNote(ch, e.target);
+    const note = fromBaseNote(ch, e.target, !!b.onTarget);
     if (note) notes.push(`<p class="plain note">${esc(note)}</p>`);
     if (ch.rebased) {
       notes.push(`<p class="facts">${label("Unknown")}<span>This branch was rebased or updated from another branch since that run, so the list includes commits from elsewhere.</span></p>`);
@@ -185,7 +199,7 @@ export function explainHtml(e: Explained, now = Date.now()): string {
     parts.push(`
     <section>
       <header class="sh"><h2>What failed <span class="count">${e.findings.length}</span></h2></header>
-      <ol class="rows">${e.findings.map((f, i) => findingRow(f, i, now, e.history.earlier)).join("")}</ol>
+      <ol class="rows">${e.findings.map((f, i) => findingRow(f, i, now, e.history.earlier, e.repo, r.sha, e.target?.branch ?? "main")).join("")}</ol>
     </section>`);
   }
 
@@ -202,16 +216,19 @@ export function explainHtml(e: Explained, now = Date.now()): string {
       parts.push(`
     <section>
       <header class="sh"><h2>Compared with</h2></header>
-      <p class="plain">No earlier passed run of “${esc(r.workflow)}” on ${esc(r.branch)} (${esc(r.event)}), so there's nothing reliable to compare with.</p>
+      <p class="plain">${esc(noBaseline(e).replace(/"(.*)"/, "“$1”"))}</p>
     </section>`);
     } else {
+      const note = baselineNote(e);
       parts.push(`
     <section>
       <header class="sh">
         <h2>Compared with</h2>
-        <p class="hint">The last run of “${esc(r.workflow)}” on ${esc(r.branch)} (${esc(r.event)}) that passed before this one.</p>
-      </header>
-      ${trail(e)}
+        ${e.baseline.onTarget ? "" : `<p class="hint">${esc(baselineReason(e, `“${r.workflow}”`))}</p>`}
+      </header>${e.baseline.onTarget ? `
+      <p class="plain note">${esc(baselineReason(e, `“${r.workflow}”`))}</p>` : ""}
+      ${trail(e)}${note ? `
+      <p class="hint after">${esc(note)}</p>` : ""}
     </section>`);
       parts.push(changesSection(e), targetSection(e));
     }
@@ -262,6 +279,10 @@ const CSS = `
 .badge.new { color: var(--fail); border-color: var(--fail-line); }
 .rows { border-top: 1px solid var(--line); }
 section > .facts { margin-top: 0; }
+.points span:not(.badge) { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+.points code { font-size: 12.5px; }
+.changed { margin: 8px 0 0; padding: 6px 10px; border-left: 2px solid var(--pass); font: 12.5px/1.5 var(--mono); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.changed span { color: var(--pass); }
 .row .same-test { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); }
 section > .facts + .hint { margin-top: 8px; }
 .plain { margin: 0; color: var(--text-2); font-size: 14px; }
@@ -269,7 +290,7 @@ section > .facts + .hint { margin-top: 8px; }
 .meta a { white-space: nowrap; }
 
 .trail { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 16px; padding: 18px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
-.stop { display: grid; grid-template-columns: auto auto; column-gap: 10px; align-items: center; color: var(--text); }
+.stop { display: grid; grid-template-columns: auto auto; justify-content: start; column-gap: 10px; align-items: center; color: var(--text); }
 .stop:hover { text-decoration: none; }
 .stop:hover b { text-decoration: underline; }
 .stop b { font-weight: 600; }
@@ -293,6 +314,7 @@ section > .facts + .hint { margin-top: 8px; }
 .runner .who { margin-left: auto; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .runner + .plain, .runner + .facts { margin-top: 0; }
 .sh + .hint, section > .hint { margin: 0 0 12px; }
+section > .hint.after { margin: 12px 0 0; }
 li.hint { font-size: 12.5px; }
 
 @media (max-width: 640px) {

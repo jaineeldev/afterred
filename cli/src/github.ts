@@ -23,12 +23,14 @@ export type Run = {
   referenced_workflows?: { path: string; sha: string; ref?: string }[] | null;
 };
 
-export type PullRequest = { number: number; base: { ref: string } };
+export type PullRequest = { number: number; base: { ref: string }; created_at?: string };
 
 /** The parts of GitHub's compare response afterred-check reads. */
 export type Comparison = {
   /** "diverged" when the base commit isn't in the head's history, for example after a rebase. */
   status?: "ahead" | "behind" | "diverged" | "identical";
+  /** How many commits the base has that the head doesn't. */
+  behind_by?: number;
   total_commits: number;
   commits: { sha: string; commit: { message: string; author: { name: string } | null }; author: { login: string } | null }[];
   files?: { filename: string; status: string; patch?: string }[];
@@ -160,12 +162,16 @@ export class GitHub {
    */
   async pullRequest(repo: string, run: Run): Promise<PullRequest | null> {
     if (!run.event.startsWith("pull_request")) return null;
-    if (run.pull_requests?.length) return run.pull_requests[0];
+    const listed = run.pull_requests ?? [];
     const owner = run.head_repository?.owner.login;
-    if (!owner) return null;
-    const q = new URLSearchParams({ state: "all", head: `${owner}:${run.head_branch}`, per_page: "1" });
-    const prs = await this.api<PullRequest[]>(`/repos/${repo}/pulls?${q}`);
-    return prs[0] ?? null;
+    if (!owner) return listed[0] ?? null;
+    // Bots like Renovate use one branch name for many pull requests, so take the newest opened before this run.
+    const q = new URLSearchParams({ state: "all", head: `${owner}:${run.head_branch}`, sort: "created", direction: "desc", per_page: "30" });
+    const prs = await this.api<PullRequest[]>(`/repos/${repo}/pulls?${q}`).catch(() => []);
+    const before = prs.filter((p) => !p.created_at || p.created_at <= run.created_at);
+    // The run's own list wins, unless GitHub shows that pull request was only opened later.
+    const own = listed.find((l) => before.some((p) => p.number === l.number) || !prs.some((p) => p.number === l.number));
+    return (own && before.find((p) => p.number === own.number)) ?? own ?? before[0] ?? null;
   }
 
   /** One run, by its id. */
@@ -174,20 +180,21 @@ export class GitHub {
   }
 
   /**
-   * The newest passed run of the same workflow that matches `filter`: created before a time, or on one
-   * commit. Null if there isn't one.
+   * Passed runs of the same workflow and event, newest first: up to 10 from before a time on one branch,
+   * or on one commit. Someone else's fork can use the same branch name, so those are left out.
    */
-  async passedRun(repo: string, run: Run, filter: { before: string; branch: string; event: string } | { sha: string }): Promise<Run | null> {
-    if (!run.workflow_id) return null;
-    const q = new URLSearchParams({ status: "success", per_page: "1" });
+  async passedRuns(repo: string, run: Run, filter: { event: string } & ({ before: string; branch: string } | { sha: string })): Promise<Run[]> {
+    if (!run.workflow_id) return [];
+    const q = new URLSearchParams({ status: "success", event: filter.event, per_page: "10" });
     if ("sha" in filter) q.set("head_sha", filter.sha);
     else {
       q.set("branch", filter.branch);
-      q.set("event", filter.event);
       q.set("created", `<${filter.before}`);
     }
     const { workflow_runs } = await this.api<{ workflow_runs: Run[] }>(`/repos/${repo}/actions/workflows/${run.workflow_id}/runs?${q}`);
-    return workflow_runs[0] ?? null;
+    // Runs of another event, like a push to main, never come from a fork.
+    const from = filter.event === run.event ? run.head_repository?.full_name : undefined;
+    return workflow_runs.filter((r) => !from || !r.head_repository || r.head_repository.full_name === from);
   }
 
   /** What changed between two commits: the commits in between and the files they touched. */

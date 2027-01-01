@@ -54,7 +54,7 @@ Paste the link to a failed run instead, and it answers the question for that run
 node src/cli.ts https://github.com/owner/repo/actions/runs/123456789 --html
 ```
 
-It checks whether the same error already happened on earlier commits, finds the last run of the same workflow and branch that passed, and lists what changed in between: dependency versions, lockfiles, workflow files and the runner image GitHub used. For a pull request, it lists the pull request's own changes, and separately anything new on main, because GitHub tests the two merged together. Here's the real page for a Vite pull request run from 4 December 2026:
+It checks whether the same error already happened on earlier commits, finds the last run of the same workflow and branch that passed, and lists what changed in between: dependency versions, lockfiles, workflow files and the runner image GitHub used. If nothing on a pull request has passed yet, it compares with the last passed run on main instead. For a pull request, it lists the pull request's own changes, and separately anything new on main, because GitHub tests the two merged together. Here's the real page for a Vite pull request run from 4 December 2026:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/afterred-check-explain-dark.png">
@@ -63,6 +63,16 @@ It checks whether the same error already happened on earlier commits, finds the 
 </picture>
 
 The pull request probably didn't cause it: the same timeout was already failing on other commits. Between the two runs, GitHub updated the Windows runner image, which is listed as a possible factor, not a cause. Nothing else stands out: no dependency, lockfile or workflow changes, and both runs tested the same version of main.
+
+Sometimes the answer is that the failure is new. Here's the top of the page for another Vite pull request run, from 1 January 2027:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/afterred-check-new-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/afterred-check-new-light.png">
+  <img alt="afterred-check explaining Vite run #34897: New failure. The error wasn't found on any earlier commit, going back to 24 December, and it points at runner.spec.ts line 79, a line this pull request changed. That line of code is shown under the lint error. No earlier run passed for this pull request, so it's compared with run #34807, the last passed run on main, 7 days earlier." src="assets/afterred-check-new-light.png" width="760">
+</picture>
+
+The lint error names line 79 of a test file, and the pull request changed that exact line, so that's the first place to look. It only says this when the file and line match exactly. It's still a possible factor, not proof.
 
 ## What AfterRed will do
 

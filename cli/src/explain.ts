@@ -1,9 +1,11 @@
 // Explains one failed run: did this error happen before, which earlier run passed, and what changed
 // since then. This is a test of the desktop app's main screen (the PRD's P5 and P7), in the terminal.
 
+import { type Baseline, passedOnSameCommit, pickBaseline, pickFromTarget, worksOnSomethingElse } from "./baseline.ts";
 import { type Failure, type Group, type Report, check, readLog } from "./check.ts";
 import { fingerprint, hasError, knockOn, split } from "./fingerprint.ts";
-import type { Comparison, GitHub, Run } from "./github.ts";
+import type { Comparison, GitHub, PullRequest, Run } from "./github.ts";
+import { type Pointer, placeOf, pointAt, pointerNote, testFileOf, whereItPoints } from "./pointer.ts";
 import { type Colours, ago, cut, day, plural, tidy, wrap } from "./render.ts";
 import { testOf } from "./html.ts";
 
@@ -35,6 +37,8 @@ export type Finding = {
    * Those are probably the same person's work, so they aren't counted as evidence it isn't their change.
    */
   sameBranchCommits?: number;
+  /** A changed file, and often the exact changed line, that the error points at. */
+  pointsAt?: Pointer | null;
 };
 
 export type DepChange = { name: string; from: string | null; to: string | null; file: string };
@@ -109,10 +113,15 @@ export type Explained = {
   run: { id: number; number: number | null; url: string; workflow: string; event: string; branch: string; sha: string; title: string | null; createdAt: string };
   failed: boolean;
   findings: Finding[];
-  /** Another run of the same workflow passed on the very same commit. */
+  /** Another run of the same workflow where the failed jobs passed on the very same commit. */
   sameCommitPassed: { number: number | null; url: string } | null;
-  /** The last passed run of the same workflow, branch and event before this one. */
-  baseline: { number: number | null; url: string; sha: string; createdAt: string } | null;
+  /**
+   * The last passed run of the same workflow, branch and event before this one. `onTarget` names the branch
+   * when it's from there instead, because no run of the pull request passed before this one.
+   */
+  baseline: ({ number: number | null; url: string; sha: string; createdAt: string; onTarget?: string | null } & Partial<Pick<Baseline, "jobPassed" | "skipped">>) | null;
+  /** The pull request this run belongs to, when there is one and it could be found. */
+  pullRequest?: number | null;
   changes: Changes | null;
   /** For a pull request: what changed on the branch it merges into. Null for other runs, or with no baseline. */
   target: TargetChange | null;
@@ -240,7 +249,8 @@ export function changeCount(ch: Changes): string {
  * What was left out, in words. Null when nothing was. When it's known what main looked like in each run,
  * those commits have their own list, so nothing is said to be left out.
  */
-export function fromBaseNote(ch: Changes, target: TargetChange | null = null): string | null {
+export function fromBaseNote(ch: Changes, target: TargetChange | null = null, onTarget = false): string | null {
+  if (onTarget) return "Everything in this pull request is listed, because none of its runs passed before this one.";
   const f = ch.fromBase;
   if (target && target.state !== "unknown") return ch.totalCommits ? null : "None of this pull request's own commits are new since that run.";
   if (!f) return null;
@@ -370,6 +380,37 @@ export function parseRunLink(input: string): { repo: string; run: number } | nul
   return m ? { repo: `${m[1]}/${m[2]}`, run: Number(m[3]) } : null;
 }
 
+/** Why there's nothing to compare with. */
+export function noBaseline(e: Explained): string {
+  if (e.pullRequest && e.run.event === "pull_request") {
+    return `No recent passed run of "${e.run.workflow}" for pull request #${e.pullRequest}, or on the branch it merges into, had the failed job passing. There's nothing reliable to compare with.`;
+  }
+  const where = e.pullRequest ? `for pull request #${e.pullRequest}` : `on ${e.run.branch} (${e.run.event})`;
+  return `No earlier passed run of "${e.run.workflow}" ${where}, so there's nothing reliable to compare with.`;
+}
+
+/** Which run was picked, and why. `quoted` is the workflow's name in quote marks. */
+export function baselineReason(e: Explained, quoted: string): string {
+  const b = e.baseline!;
+  if (b.onTarget) return `No earlier run of ${quoted} passed for this pull request, so it's compared with the last passed run on ${b.onTarget}.`;
+  if (b.skipped) return `The last passed run of ${quoted} on ${e.run.branch} (${e.run.event}) that the failed job passed in.`;
+  return `The last run of ${quoted} on ${e.run.branch} (${e.run.event}) that passed before this one.`;
+}
+
+/** What to know about the run that was picked, or null when the nearest one was fine. */
+export function baselineNote(e: Explained): string | null {
+  const b = e.baseline;
+  if (b?.jobPassed === false) return "No recent passed run had every failed job passing, so one may have been skipped or renamed. Treat the changes as weak clues.";
+  if (b?.skipped) return `${b.skipped === 1 ? "1 later passed run was" : `${b.skipped} later passed runs were`} left out, because the failed job didn't run or pass there.`;
+  return null;
+}
+
+/** What to say when both runs list the same commit. */
+export function sameCodeNote(e: Explained): string {
+  if (worksOnSomethingElse(e.run.event)) return `Both runs list the same commit, but a run started by ${e.run.event} can work on something else, so that doesn't say much.`;
+  return e.target ? "This pull request's own code didn't change: both runs used the same commit." : "No code changed: both runs used the same commit.";
+}
+
 export const num = (n: number | null) => (n === null ? "" : `#${n}`);
 
 /** Reads the repo's recent history, then explains one run against it. */
@@ -398,44 +439,74 @@ export async function explain(
     own = await Promise.all(own.map(async (f) => (f.unread ? { ...f, unread: undefined, ...(await readLog(gh, repo, f.jobId, Infinity)) } : f)));
   }
 
-  const same = await gh.passedRun(repo, run, { sha: run.head_sha }).catch(() => null);
-  const base = await gh.passedRun(repo, run, { before: run.created_at, branch: run.head_branch, event: run.event }).catch(() => null);
+  const isPr = run.event.startsWith("pull_request");
+  const pr = isPr ? await gh.pullRequest(repo, run).catch(() => null) : null;
+  const failedJobs = [...new Set(own.map((f) => f.jobName))];
+  const same = await passedOnSameCommit(gh, repo, run, failedJobs).catch(() => null);
+  const ownPick = await pickBaseline(gh, repo, run, failedJobs, pr).catch(() => null);
+  // A new pull request often has no pass of its own yet. Plain pull_request runs test it merged with main, so main's last pass is a fair start.
+  const onTarget = !ownPick && pr && run.event === "pull_request" ? pr.base.ref : null;
+  const pick = onTarget ? await pickFromTarget(gh, repo, run, failedJobs, onTarget).catch(() => null) : ownPick;
+  const base = pick?.run ?? null;
   let changes: Changes | null = null;
   let changesProblem: string | null = null;
-  const isPr = run.event.startsWith("pull_request");
-  const pr = isPr && base ? await gh.pullRequest(repo, run).catch(() => null) : null;
-  if (base && base.head_sha !== run.head_sha) {
+  // The same comparisons with their patches, for checking whether the error points at a changed line.
+  let since: Comparison | null = null;
+  let prNow: Comparison | null = null;
+  if (base && pr && onTarget) {
+    // None of it has passed before, so everything in the pull request is a change.
     try {
-      const since = await gh.compare(repo, base.head_sha, run.head_sha);
+      const all = await gh.compare(repo, onTarget, run.head_sha);
+      if (all.total_commits) prNow = all;
+      // Once it's merged, the branch has those commits too and the list is empty. Compare with the passed run then.
+      changes = { ...summariseChanges(all.total_commits ? all : (since = await gh.compare(repo, base.head_sha, run.head_sha))), rebased: false };
+    } catch {
+      changesProblem = "GitHub couldn't list what's in this pull request.";
+    }
+  } else if (base && base.head_sha !== run.head_sha) {
+    try {
+      since = await gh.compare(repo, base.head_sha, run.head_sha);
       changes = summariseChanges(since);
       // A pull request's branch often has main merged into it. Keep only the pull request's own changes.
       if (pr && since.total_commits > 0) {
-        const [prNow, prThen] = await Promise.all([
+        const [now, prThen] = await Promise.all([
           gh.compare(repo, pr.base.ref, run.head_sha),
           gh.compare(repo, pr.base.ref, base.head_sha).catch(() => null),
         ]);
-        changes = pullRequestChanges(since, prNow, prThen, pr.base.ref);
+        // An empty list means it was merged since, not that it has no commits. Keep the full list then.
+        if (now.total_commits) {
+          prNow = now;
+          changes = pullRequestChanges(since, now, prThen, pr.base.ref);
+        }
       }
     } catch {
       if (!changes) changesProblem = "GitHub couldn't compare the two commits. This happens when one of them is on a fork.";
     }
   }
 
-  const logs = failed && base ? await logPair(gh, repo, own, base.id).catch(() => null) : null;
+  const logs = failed && pick ? await logPair(gh, repo, own, pick.jobs).catch(() => null) : null;
   const runner = logs && runnerChange(logs);
   // Only plain pull_request runs test the merged code. pull_request_target runs main's own code.
-  const target = failed && base && run.event === "pull_request" ? await targetChange(gh, repo, run, base, logs, pr?.base.ref ?? "the target branch") : null;
+  const onMain = failed && base && run.event === "pull_request" ? await targetChange(gh, repo, run, base, logs, pr?.base.ref ?? "the target branch", onTarget !== null) : null;
+  const target = onMain?.change ?? null;
   const main = await gh.defaultBranch(repo).catch(() => null);
   const ownBranch = isPr || (main !== null && run.head_branch !== main);
   const findings = failed ? findingsFor(own, history.groups, { sha: run.head_sha, createdAt: run.created_at, branch: run.head_branch, ownBranch }) : [];
+  await pointFindings(gh, repo, run, findings, { pr, prNow, since, target: onMain?.files ?? [], logs }).catch(() => {});
   const earlier = history.groups.some((g) => g.failures.some((f) => f.createdAt < run.created_at && f.runId !== run.id));
   const sameCommitPassed = same ? { number: same.run_number ?? null, url: same.html_url } : null;
   const v = failed
     ? verdict(findings, sameCommitPassed, history.from, run.event === "pull_request", earlier)
     : ({ kind: "unknown", title: "This run didn't fail", reason: `Its result was "${run.conclusion ?? "still running"}". Pick a failed run to explain.` } as Verdict);
+  // An error that names a changed line is the best lead there is, so it goes first.
+  const points = findings.filter((f) => f.pointsAt?.level === "line");
+  const lead = points.find((f) => !f.earlierCommits) ?? points[0];
+  const leadNote = lead ? pointerNote(lead.pointsAt!, pr?.base.ref ?? "main", placeOf(lead.pointsAt!, true)) : null;
   // A new error on a freshly updated machine is worth saying up front, not only further down.
   const lookAtChanges = v.kind === "new" || v.kind === "mixed" || (!earlier && findings.some((f) => !f.unreadable) && !sameCommitPassed);
-  if (runner?.changed && lookAtChanges) v.reason += " The runner image changed since the last passed run too, so check that as well.";
+  if (leadNote && lookAtChanges) v.reason = `${v.reason.replace(/ Start with what changed\.$/, "")} ${leadNote}`;
+  else if (leadNote && v.kind === "not-yours" && lead!.pointsAt!.by !== "target") v.reason += ` But check your change too: ${leadNote[0].toLowerCase()}${leadNote.slice(1)}`;
+  if (runner?.changed && lookAtChanges && !leadNote) v.reason += " The runner image changed since the last passed run too, so check that as well.";
   // The same goes for main. It points at the commits, never at whoever wrote them.
   if (target?.state === "moved" && lookAtChanges) {
     v.reason += ` This run also tested ${plural(target.changes!.totalCommits, "new commit")} on ${target.branch}, so it may not be this pull request.`;
@@ -449,7 +520,8 @@ export async function explain(
     failed,
     findings,
     sameCommitPassed,
-    baseline: base ? { number: base.run_number ?? null, url: base.html_url, sha: base.head_sha, createdAt: base.created_at } : null,
+    baseline: base ? { number: base.run_number ?? null, url: base.html_url, sha: base.head_sha, createdAt: base.created_at, jobPassed: pick!.jobPassed, skipped: pick!.skipped, onTarget } : null,
+    pullRequest: pr?.number ?? null,
     changes,
     target,
     changesProblem,
@@ -465,11 +537,11 @@ type LogPair = { job: string; after: string | null; before: string | null };
  * The logs of the run's first failed job, and of the job with the same name in the passed run. Two
  * downloads, so it only looks at one job. Either can be null, when it's gone or couldn't be read.
  */
-async function logPair(gh: GitHub, repo: string, own: Failure[], baseId: number): Promise<LogPair | null> {
+async function logPair(gh: GitHub, repo: string, own: Failure[], baseJobs: Baseline["jobs"]): Promise<LogPair | null> {
   const job = own.find((f) => hasError(f.extracted)) ?? own[0];
   if (!job) return null;
   const read = (id: number) => gh.log(repo, id).catch(() => null);
-  const twin = (await gh.jobs(repo, baseId)).find((j) => j.name === job.jobName);
+  const twin = baseJobs?.find((j) => j.name === job.jobName);
   const [after, before] = await Promise.all([read(job.jobId), twin ? read(twin.id) : null]);
   return { job: job.jobName, after, before };
 }
@@ -482,9 +554,43 @@ function runnerChange(logs: LogPair): RunnerChange | null {
   return { job: logs.job, before, after, changed: before.image !== after.image || before.version !== after.version };
 }
 
+type Diffs = { pr: PullRequest | null; prNow: Comparison | null; since: Comparison | null; target: Comparison["files"]; logs: LogPair | null };
+
+/** Marks the findings whose error points at something that changed. */
+async function pointFindings(gh: GitHub, repo: string, run: Run, findings: Finding[], d: Diffs): Promise<void> {
+  const places = findings.filter((f) => !f.unreadable).map((f) => ({
+    f,
+    where: whereItPoints(f.lines, d.logs?.job === f.jobName ? d.logs.after : null),
+    test: testFileOf(f.lines),
+  })).filter((x) => x.where || x.test);
+  if (!places.length) return;
+
+  // With no passed run there's nothing to compare with, but what the pull request changed is still known.
+  const prNow = d.prNow ?? (d.pr && !d.since ? await gh.compare(repo, d.pr.base.ref, run.head_sha).catch(() => null) : null);
+  const capped = (c: Comparison | null) => (c?.files?.length ?? 0) >= GITHUB_FILE_CAP;
+  // GitHub tests the pull request merged with main, so main's own edits to a file can move its line numbers.
+  let moved: Promise<Set<string> | null> | null = null;
+  const sameLines = async (path: string) => {
+    if (!run.event.startsWith("pull_request") || prNow?.behind_by === 0) return true;
+    if (!d.pr) return false;
+    moved ??= gh.compare(repo, run.head_sha, d.pr.base.ref).then((c) => (capped(c) ? null : new Set((c.files ?? []).map((x) => x.filename))), () => null);
+    const files = await moved;
+    return files !== null && !files.has(path);
+  };
+  for (const { f, where, test } of places) {
+    let p = prNow
+      ? pointAt(where, test, prNow.files ?? [], "pull request", d.since && !capped(d.since) ? (d.since.files ?? []) : null)
+      : d.since ? pointAt(where, test, d.since.files ?? [], "since") : null;
+    if (p?.level === "line" && !(await sameLines(p.path))) p = { ...p, level: "file", code: null };
+    // A file only main changed has main's own line numbers.
+    if (!p && prNow && !capped(prNow) && !prNow.files?.some((x) => x.filename === where?.path)) p = pointAt(where, test, d.target ?? [], "target");
+    f.pointsAt = p;
+  }
+}
+
 /** What changed on the branch a pull request merges into, between the versions the two runs tested. */
-async function targetChange(gh: GitHub, repo: string, run: Run, base: Run, logs: LogPair | null, branch: string): Promise<TargetChange | null> {
-  const unknown: TargetChange = { branch, state: "unknown", changes: null };
+async function targetChange(gh: GitHub, repo: string, run: Run, base: Run, logs: LogPair | null, branch: string, onTarget: boolean): Promise<{ change: TargetChange; files: Comparison["files"] } | null> {
+  const unknown = { change: { branch, state: "unknown" as const, changes: null }, files: [] };
   const tested = async (r: Run, log: string | null | undefined) => {
     const inLog = log ? testedTarget(log, r.head_sha) : null;
     if (inLog) return inLog;
@@ -494,13 +600,13 @@ async function targetChange(gh: GitHub, repo: string, run: Run, base: Run, logs:
     return parents.length === 2 && parents[1] === r.head_sha ? { sha: parents[0] } : null;
   };
   try {
-    const [now, then] = await Promise.all([tested(run, logs?.after), tested(base, logs?.before)]);
+    const [now, then] = await Promise.all([tested(run, logs?.after), onTarget ? { sha: base.head_sha } : tested(base, logs?.before)]);
     if (now === "own") return null;
     if (!now || !then || then === "own") return unknown;
-    if (now.sha === then.sha) return { branch, state: "same", changes: null };
+    if (now.sha === then.sha) return { change: { branch, state: "same", changes: null }, files: [] };
     const c = await gh.compare(repo, then.sha, now.sha);
     // Anything but "ahead" means it didn't simply move forward, for example if the pull request was retargeted.
-    return c.status === "ahead" && c.total_commits > 0 ? { branch, state: "moved", changes: summariseChanges(c) } : unknown;
+    return c.status === "ahead" && c.total_commits > 0 ? { change: { branch, state: "moved", changes: summariseChanges(c) }, files: c.files } : unknown;
   } catch {
     return unknown;
   }
@@ -577,6 +683,10 @@ export function explainText(e: Explained, c: Colours, width = 100, now = Date.no
       } else {
         out.push(`     ${c.red("New")} ${c.dim("·")} not seen on any earlier commit`);
       }
+      if (f.pointsAt) {
+        out.push(`     ${label("Possible factor")} ${c.dim("·")} ${pointerNote(f.pointsAt, e.target?.branch ?? "main")}`);
+        if (f.pointsAt.code) out.push(`     ${c.dim(cut(`+ ${f.pointsAt.code}`, w))}`);
+      }
       if (f.sameBranchCommits) out.push(`     ${c.dim(sameBranchNote(f.sameBranchCommits))}`);
       if (f.sameTestCommits) out.push(`     ${c.dim(sameTestNote(f.sameTestCommits))}`);
       const step = f.step?.replace(/@[0-9a-f]{40}\b/, "");
@@ -593,10 +703,13 @@ export function explainText(e: Explained, c: Colours, width = 100, now = Date.no
 
   out.push(c.bold("COMPARED WITH"));
   if (!e.baseline) {
-    out.push(`  No earlier passed run of "${r.workflow}" on ${r.branch} (${r.event}), so there's nothing reliable to compare with.`, "");
+    out.push(`  ${noBaseline(e)}`, "");
   } else {
     const b = e.baseline;
-    out.push(`  Run ${num(b.number)}: the last run of "${r.workflow}" on ${r.branch} (${r.event}) that passed before this one, ${gap(b.createdAt, r.createdAt)} earlier.`);
+    const why = `Run ${num(b.number)}, ${gap(b.createdAt, r.createdAt)} earlier. ${baselineReason(e, `"${r.workflow}"`)}`;
+    out.push(`  ${why}`);
+    const note = baselineNote(e);
+    if (note) out.push(c.dim(`  ${note}`));
     out.push(`  ${c.dim(b.url)}`, "");
 
     out.push(c.bold("WHAT CHANGED SINCE THEN"));
@@ -617,12 +730,12 @@ export function explainText(e: Explained, c: Colours, width = 100, now = Date.no
       for (const x of ch.commits.slice(0, 5)) out.push(`  ${c.dim(x.sha)} ${cut(x.message, w - 30)} ${c.dim(`(${x.author})`)}`);
       if (ch.totalCommits > 5) out.push(c.dim(`  …and ${ch.totalCommits - 5} more commits`));
     };
-    if (b.sha === r.sha) out.push(e.target ? "  This pull request's own code didn't change: both runs used the same commit." : "  No code changed: it ran on the same commit.", "");
+    if (b.sha === r.sha) out.push(`  ${sameCodeNote(e)}`, "");
     else if (!e.changes) out.push(`  ${label("Unknown")} ${c.dim("·")} ${e.changesProblem ?? "Couldn't read the changes."}`, "");
     else {
       const ch = e.changes;
       out.push(c.dim(`  ${changeCount(ch)}`));
-      const note = fromBaseNote(ch, e.target);
+      const note = fromBaseNote(ch, e.target, !!b.onTarget);
       if (note) out.push(`  ${note}`);
       if (ch.rebased) {
         out.push(`  ${label("Unknown")} ${c.dim("·")} This branch was rebased or updated from another branch since that run, so the list includes commits from elsewhere.`);
