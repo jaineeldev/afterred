@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { worksOnSomethingElse } from "./baseline.ts";
 import { type Extracted, extract, fingerprint, hasError, knockOn, split } from "./fingerprint.ts";
 import type { ApiJob, GitHub, Run } from "./github.ts";
+import { type RunnerImage, differentImage, runnerImage } from "./runner.ts";
 
 export type Failure = {
   runId: number;
@@ -22,11 +23,18 @@ export type Failure = {
   passedOnRerun: boolean;
   /** The same job passed in another run of this workflow and event on this exact commit, so the code alone doesn't explain it. */
   passedSameCommit?: boolean;
+  /** It passed with no code change, but on a different runner image, so the machine may be why. That isn't a sign it's flaky. */
+  otherImage?: boolean;
   /** What the log says went wrong, or null when there's no log to read. */
   extracted: Extracted | null;
   /** The log couldn't be read (GitHub refused or didn't answer, or it was too big). That doesn't mean it's gone. */
   unread?: boolean;
+  /** The runner image the job failed on, when its log names one. */
+  image?: RunnerImage | null;
 };
+
+/** The same job passed with no code change, and nothing says it was on a different machine. */
+export const passedSameCode = (f: Failure) => (f.passedOnRerun || !!f.passedSameCommit) && !f.otherImage;
 
 /** One problem, and every time it happened. */
 export type Group = {
@@ -40,11 +48,14 @@ export type Group = {
   passedOnRerun: number;
   /** Failed runs where the same job passed in another run on the same commit. */
   passedSameCommit: number;
+  /** Failed runs that passed with no code change, but only on a different runner image. Not in the two counts above. */
+  passedOtherImage: number;
   firstSeen: string;
   lastSeen: string;
   /**
-   * flaky: passed with no code change at least once (on a re-run, or in another run on the same commit).
-   * recurring: failed on more than one commit. once: one commit only.
+   * The strongest sign. flaky: passed with no code change at least once (on a re-run, or in another run on the
+   * same commit), and not on a runner image known to be different. recurring: failed on more than one commit.
+   * once: one commit only. A flaky one can have failed on many commits too, so reports show both signs.
    */
   kind: "flaky" | "recurring" | "once";
 };
@@ -64,6 +75,8 @@ export type Report = {
   silent: Failure[];
   /** Jobs that failed only because a file from another job was missing ("Artifact not found"). */
   knockOn: Failure[];
+  /** Jobs whose test runner crashed before it printed which tests failed, so there's nothing to match. */
+  crashed: Failure[];
   /** Jobs whose log GitHub no longer has: it answered, and the log wasn't there. */
   missing: number;
   /** Jobs whose log couldn't be read. It may still be on GitHub. */
@@ -83,7 +96,8 @@ export function group(repo: string, branch: string | null, failures: Failure[], 
     .filter((f) => hasError(f.extracted))
     .flatMap((f) => split(f.extracted!).map((e) => (e === f.extracted ? f : { ...f, extracted: e })));
   const knockOns = failures.filter((f) => knockOn(f.extracted));
-  const silent = failures.filter((f) => f.extracted && !hasError(f.extracted) && !knockOn(f.extracted));
+  const crashed = failures.filter((f) => f.extracted?.crashed);
+  const silent = failures.filter((f) => f.extracted && !hasError(f.extracted) && !knockOn(f.extracted) && !f.extracted.crashed);
   const noLog = failures.filter((f) => !f.extracted);
   const unread = noLog.filter((f) => f.unread).length;
 
@@ -97,8 +111,9 @@ export function group(repo: string, branch: string | null, failures: Failure[], 
     const sorted = [...fs].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     const latest = sorted[sorted.length - 1];
     const commits = new Set(fs.map((f) => f.headSha)).size;
-    const passedOnRerun = new Set(fs.filter((f) => f.passedOnRerun).map((f) => f.runId)).size;
-    const passedSameCommit = new Set(fs.filter((f) => f.passedSameCommit).map((f) => f.runId)).size;
+    const runsWhere = (is: (f: Failure) => boolean) => new Set(fs.filter(is).map((f) => f.runId)).size;
+    const passedOnRerun = runsWhere((f) => f.passedOnRerun && passedSameCode(f));
+    const passedSameCommit = runsWhere((f) => !!f.passedSameCommit && passedSameCode(f));
     return {
       fp,
       lines: latest.extracted!.lines,
@@ -108,6 +123,7 @@ export function group(repo: string, branch: string | null, failures: Failure[], 
       runs: new Set(fs.map((f) => f.runId)).size,
       passedOnRerun,
       passedSameCommit,
+      passedOtherImage: runsWhere((f) => !!f.otherImage),
       firstSeen: sorted[0].createdAt,
       lastSeen: latest.createdAt,
       kind: passedOnRerun + passedSameCommit > 0 ? "flaky" : commits > 1 ? "recurring" : "once",
@@ -139,6 +155,7 @@ export function group(repo: string, branch: string | null, failures: Failure[], 
     groups,
     silent,
     knockOn: knockOns,
+    crashed,
     missing: noLog.length - unread,
     unread,
     noLog,
@@ -200,14 +217,15 @@ export function sameCommitRuns(failures: Failure[], failed: Run[], passed: Run[]
 const PASSES_PER_FAILURE = 3;
 const MAX_PASSES_TO_OPEN = 40;
 
-const passedIn = (jobs: ApiJob[], name: string) => jobs.some((j) => j.name === name && j.conclusion === "success");
+const passedIn = (jobs: ApiJob[], name: string) => jobs.find((j) => j.name === name && j.conclusion === "success");
 
 /**
  * Marks failures where the same job passed in another run on the same commit: same code, one red and one
  * green. The run passing isn't enough, because the job may have been skipped in it or allowed to fail. A
- * failure that can't be checked is left unmarked, so the report never says more than it knows.
+ * failure that can't be checked is left unmarked, so the report never says more than it knows. A pass on the
+ * same runner image is preferred, and if they were all on a different one, the failure is marked otherImage.
  */
-export async function markSameCommitPasses(gh: GitHub, repo: string, failures: Failure[], failed: Run[], passed: Run[]): Promise<void> {
+export async function markSameCommitPasses(gh: GitHub, repo: string, failures: Failure[], failed: Run[], passed: Run[], imageOf: ImageOf = readImage(gh, repo)): Promise<void> {
   const found = sameCommitRuns(failures.filter((f) => hasError(f.extracted)), failed, passed);
   // Several jobs of one run usually need the same passed run, so each is only opened once.
   const names = new Map<number, Set<string>>();
@@ -216,7 +234,32 @@ export async function markSameCommitPasses(gh: GitHub, repo: string, failures: F
   await pool([...names].slice(0, MAX_PASSES_TO_OPEN), PARALLEL, async ([id, wanted]) => {
     jobs.set(id, await gh.jobs(repo, id, [...wanted]).catch(() => []));
   });
-  for (const [f, ids] of found) if (ids.some((id) => passedIn(jobs.get(id) ?? [], f.jobName))) f.passedSameCommit = true;
+  await pool([...found], PARALLEL, async ([f, ids]) => {
+    const twins = ids.flatMap((id) => passedIn(jobs.get(id) ?? [], f.jobName) ?? []);
+    if (!twins.length) return;
+    f.passedSameCommit = true;
+    f.otherImage = true;
+    for (const twin of twins) {
+      if (differentImage(f.image, await imageOf(twin.id, f))) continue;
+      f.otherImage = false;
+      break;
+    }
+  });
+}
+
+/** Finds the runner image a passed job ran on. Null when it can't be told, and there's no need to look if the failure's isn't known. */
+type ImageOf = (jobId: number, failure: Failure) => Promise<RunnerImage | null>;
+
+function readImage(gh: GitHub, repo: string, cache: Cache = new Map()): ImageOf {
+  return async (jobId, failure) => {
+    if (!failure.image) return null;
+    const cached = cache.get(jobId);
+    if (cached) return cached.image;
+    const log = await gh.log(repo, jobId).catch(() => null);
+    const image = log === null ? null : runnerImage(log);
+    if (log !== null) cache.set(jobId, { image });
+    return image;
+  };
 }
 
 /** The creation time of the oldest run, or null for none. */
@@ -228,11 +271,11 @@ export function oldest(runs: Run[]): string | null {
 const newestOf = (runs: Run[]) => runs.map((r) => r.created_at).sort().at(-1);
 
 /** Reads one job's log and finds its error, keeping "the log is gone" apart from "couldn't read it". */
-export async function readLog(gh: GitHub, repo: string, jobId: number, maxChars = MAX_LOG_CHARS): Promise<Pick<Failure, "extracted" | "unread">> {
+export async function readLog(gh: GitHub, repo: string, jobId: number, maxChars = MAX_LOG_CHARS): Promise<Pick<Failure, "extracted" | "unread" | "image">> {
   try {
     const log = await gh.log(repo, jobId);
     if (log === null) return { extracted: null };
-    return log.length <= maxChars ? { extracted: extract(log) } : { extracted: null, unread: true };
+    return log.length <= maxChars ? { extracted: extract(log), image: runnerImage(log) } : { extracted: null, unread: true };
   } catch {
     return { extracted: null, unread: true };
   }
@@ -271,7 +314,8 @@ export async function check(gh: GitHub, repo: string, opts: CheckOptions): Promi
     ...reruns.map((run) => ({ run, attempt: run.run_attempt - 1, passedOnRerun: true })),
   ];
 
-  const cache = opts.cache ? loadCache(repo) : new Map<number, Extracted>();
+  const cache: Cache = opts.cache ? loadCache(repo) : new Map();
+  const imageOf = readImage(gh, repo, cache);
   const failures: Failure[] = [];
   let done = 0;
   opts.onProgress?.(0, tasks.length);
@@ -279,16 +323,17 @@ export async function check(gh: GitHub, repo: string, opts: CheckOptions): Promi
   await pool(tasks, PARALLEL, async ({ run, attempt, passedOnRerun }) => {
     try {
       let jobs = await gh.failedJobs(repo, run, attempt, opts.jobs);
+      let final: ApiJob[] = [];
       if (passedOnRerun && jobs.length) {
         // The run passed in the end, but this job may have been allowed to fail again, or been skipped.
-        const final = await gh.jobs(repo, run.id, jobs.map((j) => j.name));
+        final = await gh.jobs(repo, run.id, jobs.map((j) => j.name));
         jobs = jobs.filter((j) => passedIn(final, j.name));
       }
       for (const job of jobs) {
         const cached = cache.get(job.id);
-        const read = cached ? { extracted: cached } : await readLog(gh, repo, job.id);
-        if (read.extracted) cache.set(job.id, read.extracted);
-        failures.push({
+        const read = cached?.extracted ? { extracted: cached.extracted, image: cached.image } : await readLog(gh, repo, job.id);
+        if (read.extracted) cache.set(job.id, { extracted: read.extracted, image: read.image ?? null });
+        const failure: Failure = {
           runId: run.id,
           runUrl: run.html_url,
           workflow: run.name,
@@ -300,7 +345,10 @@ export async function check(gh: GitHub, repo: string, opts: CheckOptions): Promi
           url: job.html_url,
           passedOnRerun,
           ...read,
-        });
+        };
+        // The re-run may have landed on a newer runner image, which could be why it passed.
+        if (passedOnRerun && hasError(read.extracted)) failure.otherImage = differentImage(read.image, await imageOf(passedIn(final, job.name)!.id, failure));
+        failures.push(failure);
       }
     } catch {
       // One run GitHub won't give us shouldn't stop the rest. It just isn't counted.
@@ -308,8 +356,8 @@ export async function check(gh: GitHub, repo: string, opts: CheckOptions): Promi
     opts.onProgress?.(++done, tasks.length);
   });
 
+  await markSameCommitPasses(gh, repo, failures, failed, passed, imageOf);
   if (opts.cache) saveCache(repo, cache);
-  await markSameCommitPasses(gh, repo, failures, failed, passed);
   return group(repo, opts.branch, failures, failed.length, reruns.length);
 }
 
@@ -321,7 +369,7 @@ async function pool<T>(items: T[], size: number, fn: (item: T) => Promise<void>)
   await Promise.all(Array.from({ length: Math.min(size, items.length) }, worker));
 }
 
-// Only the extracted error lines are cached, not whole logs, so the cache stays small.
+// Only the extracted error lines and the runner image are cached, not whole logs, so the cache stays small.
 export function cacheDir(): string {
   if (process.env.XDG_CACHE_HOME) return join(process.env.XDG_CACHE_HOME, "afterred-check");
   if (process.platform === "win32" && process.env.LOCALAPPDATA) return join(process.env.LOCALAPPDATA, "afterred-check");
@@ -329,22 +377,25 @@ export function cacheDir(): string {
   return join(homedir(), ".cache", "afterred-check");
 }
 
+/** What each job's log said, by job ID. Passed jobs are only read for their runner image. */
+type Cache = Map<number, { extracted?: Extracted; image: RunnerImage | null }>;
+
 // Bump when extraction changes, so old cached results aren't mixed with new ones.
-const CACHE_VERSION = 5;
+const CACHE_VERSION = 7;
 const cacheFile = (repo: string) => join(cacheDir(), `${repo.replace("/", "__")}.v${CACHE_VERSION}.json`);
 
-function loadCache(repo: string): Map<number, Extracted> {
+function loadCache(repo: string): Cache {
   try {
     const file = cacheFile(repo);
     if (!existsSync(file)) return new Map();
-    const entries = JSON.parse(readFileSync(file, "utf8")) as [number, Extracted][];
+    const entries = JSON.parse(readFileSync(file, "utf8")) as [number, { extracted?: Extracted; image: RunnerImage | null }][];
     return new Map(entries);
   } catch {
     return new Map();
   }
 }
 
-function saveCache(repo: string, cache: Map<number, Extracted>) {
+function saveCache(repo: string, cache: Cache) {
   try {
     mkdirSync(cacheDir(), { recursive: true });
     writeFileSync(cacheFile(repo), JSON.stringify([...cache]));

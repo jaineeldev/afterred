@@ -7,6 +7,7 @@ import { fingerprint, hasError, knockOn, split } from "./fingerprint.ts";
 import type { Comparison, GitHub, PullRequest, Run } from "./github.ts";
 import { type Pointer, placeOf, pointAt, pointerNote, testFileOf, whereItPoints } from "./pointer.ts";
 import { type Colours, ago, cut, day, plural, tidy, wrap } from "./render.ts";
+import { type RunnerImage, differentImage, runnerImage } from "./runner.ts";
 import { testOf } from "./html.ts";
 
 /** How sure a finding is. The same four labels the app will use. */
@@ -19,7 +20,7 @@ export type Finding = {
   step: string | null;
   lines: string[];
   /** No error found: the log is gone, it couldn't be read, or the job only failed because another one did. */
-  unreadable: "missing" | "unread" | "silent" | "knock-on" | null;
+  unreadable: "missing" | "unread" | "silent" | "knock-on" | "crashed" | null;
   /** Other commits where the same error happened before this run, and after it. */
   earlierCommits: number;
   laterCommits: number;
@@ -76,30 +77,8 @@ export type TargetChange = {
 
 export type Verdict = { kind: "not-yours" | "mixed" | "new" | "unknown"; title: string; reason: string };
 
-/** A runner image, as a job's log names it, like ubuntu-24.04 version 20261122.23.1. */
-export type RunnerImage = { image: string; version: string };
 export type RunnerChange = { job: string; before: RunnerImage; after: RunnerImage; changed: boolean };
 
-/**
- * Reads the runner image from the note at the top of a job's log:
- *   ##[group]Runner Image
- *   Image: ubuntu-24.04
- *   Version: 20261122.23.1
- * Only that group counts. "Runner Image Provisioner" has a Version line too, for something else.
- */
-export function runnerImage(log: string): RunnerImage | null {
-  const lines = log.split("\n", 200).map((l) => l.replace(/^\S*\d{4}-\d\d-\d\dT[\d:.]+Z /, "").trim());
-  const start = lines.findIndex((l) => /^##\[group\]Runner Image$/.test(l));
-  if (start < 0) return null;
-  let image: string | null = null;
-  let version: string | null = null;
-  for (const l of lines.slice(start + 1, start + 10)) {
-    if (l.startsWith("##[endgroup]")) break;
-    image ??= l.match(/^Image: (\S+)/)?.[1] ?? null;
-    version ??= l.match(/^Version: (\S+)/)?.[1] ?? null;
-  }
-  return image && version ? { image, version } : null;
-}
 
 /** "ubuntu-24.04 20261116.376.1 → 20261122.23.1", or both names in full when the image itself changed. */
 export function runnerText(ch: RunnerChange): string {
@@ -279,7 +258,7 @@ export function findingsFor(own: Failure[], groups: Group[], run: { sha: string;
   return parts.map((f) => {
     const base = { jobName: f.jobName, url: f.url, step: f.extracted?.step ?? null, lines: f.extracted?.lines ?? [] };
     if (!hasError(f.extracted)) {
-      return { ...base, unreadable: !f.extracted ? (f.unread ? "unread" : "missing") : knockOn(f.extracted) ? "knock-on" : "silent", earlierCommits: 0, laterCommits: 0, passedOnRerun: 0, firstSeen: null };
+      return { ...base, unreadable: !f.extracted ? (f.unread ? "unread" : "missing") : knockOn(f.extracted) ? "knock-on" : f.extracted.crashed ? "crashed" : "silent", earlierCommits: 0, laterCommits: 0, passedOnRerun: 0, firstSeen: null };
     }
     const g = byFp.get(fingerprint(f.extracted!));
     const all = (g?.failures ?? []).filter((x) => x.headSha !== run.sha);
@@ -319,6 +298,9 @@ export function verdict(findings: Finding[], sameCommitPassed: Explained["sameCo
       title: "Probably a knock-on failure",
       reason: `This run failed because a file from another job or workflow wasn't there ("Artifact not found"). Look at the run that should have made it: it probably failed first.${sameCommitPassed ? ` The same commit passed in run ${num(sameCommitPassed.number)}, so ${code} alone doesn't explain it.` : ""}`,
     };
+  }
+  if (!readable.length && findings.some((f) => f.unreadable === "crashed")) {
+    return { kind: "unknown", title: "Can't tell", reason: "The test runner crashed before it printed which test failed, so there's no error to compare. Running the tests on your own machine may show it." };
   }
   const logs = (why: Finding["unreadable"]) => `${findings.every((f) => f.unreadable === why) ? "" : "some of "}this run's logs`;
   if (!readable.length && findings.some((f) => f.unreadable === "unread")) {
@@ -425,7 +407,7 @@ export async function explain(
   const history: Report = await check(gh, repo, { runs: opts.runs, jobs: 3, branch: null, around: run, cache: opts.cache, onProgress: opts.onProgress });
 
   // The run's own failed jobs are usually in the history already. If it's older than that, read them now.
-  let own = [...history.groups.flatMap((g) => g.failures), ...history.silent, ...history.knockOn, ...history.noLog].filter((f) => f.runId === run.id && !f.passedOnRerun);
+  let own = [...history.groups.flatMap((g) => g.failures), ...history.silent, ...history.knockOn, ...history.crashed, ...history.noLog].filter((f) => f.runId === run.id && !f.passedOnRerun);
   if (failed && !own.length) {
     const jobs = await gh.failedJobs(repo, run, run.run_attempt, 3);
     own = await Promise.all(
@@ -551,7 +533,7 @@ function runnerChange(logs: LogPair): RunnerChange | null {
   const after = logs.after && runnerImage(logs.after);
   const before = logs.before && runnerImage(logs.before);
   if (!after || !before) return null;
-  return { job: logs.job, before, after, changed: before.image !== after.image || before.version !== after.version };
+  return { job: logs.job, before, after, changed: differentImage(before, after) };
 }
 
 type Diffs = { pr: PullRequest | null; prNow: Comparison | null; since: Comparison | null; target: Comparison["files"]; logs: LogPair | null };
@@ -663,7 +645,7 @@ export function explainText(e: Explained, c: Colours, width = 100, now = Date.no
     e.findings.forEach((f, i) => {
       if (f.unreadable) {
         out.push(` ${c.bold(String(i + 1).padStart(2))}  ${f.jobName}`);
-        out.push(`     ${label("Unknown")} ${c.dim("·")} ${f.unreadable === "missing" ? "GitHub no longer has this log" : f.unreadable === "unread" ? "this log couldn't be read, because GitHub didn't send it" : f.unreadable === "knock-on" ? "a file from another job was missing, so that job probably failed first" : "no error of its own (usually waiting on another job)"}`, "");
+        out.push(`     ${label("Unknown")} ${c.dim("·")} ${f.unreadable === "missing" ? "GitHub no longer has this log" : f.unreadable === "unread" ? "this log couldn't be read, because GitHub didn't send it" : f.unreadable === "knock-on" ? "a file from another job was missing, so that job probably failed first" : f.unreadable === "crashed" ? "the test runner crashed before it printed which test failed" : "no error of its own (usually waiting on another job)"}`, "");
         return;
       }
       const [first, more] = wrap(tidy(f.lines[0]), w);

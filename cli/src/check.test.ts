@@ -258,6 +258,78 @@ test("a same-commit pass only counts for the job that failed, and each passed ru
   assert.deepEqual(await marked([999]), [false, false], "a run that can't be read proves nothing");
 });
 
+// A job's log, with the runner image note GitHub puts at the top.
+const logOn = (version: string | null, body: string[]) =>
+  [...(version ? ["##[group]Runner Image", "Image: ubuntu-24.04", `Version: ${version}`, "##[endgroup]"] : []), ...body].map((l) => `2026-11-29T10:00:00.1Z ${l}`).join("\n");
+
+test("a re-run that passed on a different runner image isn't a sign of a flaky test", async () => {
+  const { check } = await import("./check.ts");
+  const failed = run(1, "a1", "failure");
+  const rerun = run(3, "b2", "success", { run_attempt: 2 });
+  const before = logOn("20261116.1.1", ["##[group]Run npm test", "##[endgroup]", "Error: connect ECONNRESET", "##[error]Process completed with exit code 1."]);
+  const read = async (passedLog: string | null, failedLog = before) => {
+    const gh = {
+      runs: async (_: string, o: { status?: string }) => (o.status === "failure" ? [failed] : [rerun]),
+      failedJobs: async (_: string, r: Run) => [{ id: r.id * 10, name: "test", conclusion: "failure", html_url: "" }],
+      jobs: async () => [{ id: 99, name: "test", conclusion: "success", html_url: "" }],
+      log: async (_: string, id: number) => (id === 99 ? passedLog : failedLog),
+    } as unknown as GitHub;
+    const r = await check(gh, "acme/shop", { runs: 50, jobs: 3, branch: null, cache: false });
+    return { r, g: r.groups[0] };
+  };
+
+  const same = await read(logOn("20261116.1.1", ["ok"]));
+  assert.deepEqual(same.g.lines, ["Error: connect ECONNRESET"]);
+  assert.deepEqual([same.g.kind, same.g.passedOnRerun, same.g.passedOtherImage], ["flaky", 1, 0]);
+
+  const other = await read(logOn("20261122.9.1", ["ok"]));
+  assert.deepEqual([other.g.kind, other.g.passedOnRerun, other.g.passedOtherImage], ["recurring", 0, 1]);
+  assert.ok(facts(other.g, NOW).includes("passed 1× on a different runner image"), "it's still shown, just not as flaky");
+  assert.equal(other.r.runsWithError, 1, "the re-run still isn't a failed run");
+
+  // Self-hosted runners don't name their image, and a log can be gone. Nothing says the machine changed.
+  assert.equal((await read(logOn(null, ["ok"]))).g.kind, "flaky");
+  assert.equal((await read(null)).g.kind, "flaky");
+  assert.equal((await read(logOn("20261122.9.1", ["ok"]), logOn(null, ["##[group]Run npm test", "##[endgroup]", "Error: connect ECONNRESET", "##[error]Process completed with exit code 1."]))).g.kind, "flaky");
+});
+
+test("a pass on the same commit counts if any of them was on the same runner image", async () => {
+  const images: Record<number, string> = { 801: "20261122.9.1", 802: "20261116.1.1" };
+  const gh = {
+    jobs: async (_: string, id: number) => [{ id, name: "test", conclusion: "success", html_url: "" }],
+    log: async (_: string, id: number) => logOn(images[id], ["ok"]),
+  } as unknown as GitHub;
+  const marked = async (passes: number[]) => {
+    const f = failure("a1", 20, TIMEOUT, { runId: 601, image: { image: "ubuntu-24.04", version: "20261116.1.1" } });
+    await markSameCommitPasses(gh, "acme/shop", [f], [run(601, "a1", "failure")], passes.map((id) => run(id, "a1", "success")));
+    const [g] = group("acme/shop", null, [f], 1).groups;
+    return [g.kind, g.passedSameCommit, g.passedOtherImage];
+  };
+  assert.deepEqual(await marked([801]), ["once", 0, 1]);
+  assert.deepEqual(await marked([801, 802]), ["flaky", 1, 0]);
+});
+
+test("seen before and possibly flaky are shown as two signs, not one", async () => {
+  const { html } = await import("./html.ts");
+  const show = (fs: Failure[]) => {
+    const r = group("acme/shop", null, fs, fs.length);
+    const page = html(r, NOW);
+    return { text: text(r, undefined, 100, NOW), seen: page.includes('class="badge seen"'), flaky: page.includes('class="badge flaky"') };
+  };
+  const both = show([failure("a1", 20, TIMEOUT), failure("b2", 24, TIMEOUT, { passedOnRerun: true })]);
+  assert.match(both.text, /seen before \+ possibly flaky · 2 commits/);
+  assert.ok(both.seen && both.flaky);
+
+  // Something broken fails the same way on every commit, so that alone never says flaky.
+  const broken = show([failure("a1", 20, TIMEOUT), failure("b2", 24, TIMEOUT), failure("c3", 26, TIMEOUT)]);
+  assert.match(broken.text, /seen before · 3 commits/);
+  assert.ok(broken.seen && !broken.flaky);
+
+  const oneCommit = show([failure("a1", 20, TIMEOUT, { passedOnRerun: true })]);
+  assert.match(oneCommit.text, / possibly flaky · 1 commit/);
+  assert.ok(!oneCommit.seen && oneCommit.flaky);
+});
+
 test("looking for named jobs stops once they're all found", async () => {
   const pages: string[] = [];
   const gh = new GitHub("t");
@@ -483,4 +555,20 @@ test("failed runs with nothing readable aren't reported as no failed runs", asyn
     assert.match(show(refused), /Found 5 failed runs, but no failed jobs could be read/);
     assert.doesNotMatch(show(refused), /No failed runs found|deleted/);
   }
+});
+
+test("jobs whose test runner crashed are counted apart, with the reason", async () => {
+  const { html } = await import("./html.ts");
+  const { findingsFor, verdict } = await import("./explain.ts");
+  const crashed = { extracted: { step: "pnpm run test", lines: ["TypeError: Map.groupBy is not a function"], source: "pattern" as const, crashed: true } };
+  const last = failure("c3", 26, [], crashed);
+  const r = group("acme/shop", null, [failure("a1", 20, [], crashed), failure("b2", 24, [], { ...crashed, passedOnRerun: true }), last, failure("d4", 27, TIMEOUT)], 3, 1);
+  assert.deepEqual([r.groups.length, r.crashed.length, r.silent.length, r.runsWithError], [1, 3, 0, 1]);
+  for (const out of [text(r, undefined, 100, NOW), html(r, NOW)]) {
+    assert.match(out, /3 jobs whose test runner crashed before it printed which test failed/);
+    assert.match(out, /only test runners that crashed before saying which test failed/);
+  }
+  const found = findingsFor([last], r.groups, { sha: "c3", createdAt: last.createdAt });
+  assert.equal(found[0].unreadable, "crashed");
+  assert.match(verdict(found, null, null).reason, /crashed before it printed which test failed/);
 });

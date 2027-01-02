@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { extract, fingerprint, normalise, similarity } from "./fingerprint.ts";
+import { extract, fingerprint, hasError, normalise, similarity } from "./fingerprint.ts";
 
 const log = (body: string) =>
   body
@@ -297,4 +297,28 @@ test("a test runner's timeout gives way to the line naming the test", () => {
   assert.equal(a.lines[0], "FAIL  test/src/snapshot_recovery.test.ts > replication > snapshot_recovery works");
   assert.notEqual(fingerprint(a), fingerprint(b), "two different tests that both timed out");
   assert.equal(fingerprint(a), fingerprint(run("snapshot_recovery")));
+});
+
+// From Vite's Node 20 jobs. Vitest 5.1 uses Map.groupBy to print failed tests, and Node 20 doesn't have it.
+const CRASH = [
+  "⎯⎯⎯⎯⎯⎯ Unhandled Error ⎯⎯⎯⎯⎯⎯⎯",
+  "TypeError: Map.groupBy is not a function or its return value is not iterable",
+  " ❯ formatErrorAttempts node_modules/.pnpm/vitest@5.1.1/node_modules/vitest/dist/chunks/cli-api.js:12:3",
+  " ❯ DotReporter.printTaskErrors node_modules/.pnpm/vitest@5.1.1/node_modules/vitest/dist/chunks/cli-api.js:40:9",
+];
+const stepLog = (...lines: string[]) =>
+  ["##[group]Run pnpm run test-serve", "##[endgroup]", ...lines, "##[error]Process completed with exit code 1."].map((l) => `2026-12-31T10:00:00.1Z ${l}`).join("\n");
+
+test("a test runner that crashes while printing results isn't the error that keeps coming back", () => {
+  const hidden = extract(stepLog("Error: transport was disconnected, cannot call \"fetchModule\"", "⎯⎯⎯ Failed Tests 1 ⎯⎯⎯", ...CRASH));
+  assert.equal(hidden.crashed, true);
+  assert.deepEqual(hidden.lines, [CRASH[1]]);
+  assert.equal(hasError(hidden), false, "different failures all end with this, so it's never matched");
+
+  const named = extract(stepLog("FAIL playground/hmr/hmr.spec.ts > updates", "AssertionError: expected 1 to be 2", ...CRASH));
+  assert.ok(!named.crashed, "the test was named before the crash");
+  assert.deepEqual(named.lines, ["FAIL playground/hmr/hmr.spec.ts > updates", "AssertionError: expected 1 to be 2"]);
+
+  const own = extract(stepLog("TypeError: Map.groupBy is not a function", " ❯ groupItems src/cart.ts:12:3"));
+  assert.ok(hasError(own), "the same error in the project's own code is a real one");
 });

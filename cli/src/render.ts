@@ -89,20 +89,22 @@ export function otherRuns(r: Report): string {
   const first = (fs: Failure[]) => fs.filter((f) => !f.passedOnRerun);
   const matched = new Set(first(r.groups.flatMap((g) => g.failures)).map((f) => f.runId));
   const other = (fs: Failure[]) => first(fs).filter((f) => !matched.has(f.runId));
-  const [silent, knockOn, noLog] = [r.silent, r.knockOn, r.noLog].map(other);
+  const [silent, knockOn, crashed, noLog] = [r.silent, r.knockOn, r.crashed, r.noLog].map(other);
   const why: string[] = [];
   if (silent.length) why.push("summary jobs");
   if (knockOn.length) why.push("knock-on failures");
+  if (crashed.length) why.push("test runners that crashed before saying which test failed");
   if (noLog.some((f) => !f.unread)) why.push("logs GitHub no longer has");
   if (noLog.some((f) => f.unread)) why.push("logs that couldn't be read");
-  if (new Set([...silent, ...knockOn, ...noLog].map((f) => f.runId)).size < k) why.push("runs with no failed job to read");
+  if (new Set([...silent, ...knockOn, ...crashed, ...noLog].map((f) => f.runId)).size < k) why.push("runs with no failed job to read");
   const list = why.length > 1 ? `${why.slice(0, -1).join(", ")} or ${why[why.length - 1]}` : why[0];
   return `${which} had no error of ${k === 1 ? "its" : "their"} own to match: only ${list}.`;
 }
 
-/** Jobs with no log to read. A log is only called gone when GitHub said so. */
+/** Jobs whose real error can't be read. A log is only called gone when GitHub said so. */
 export function logNotes(r: Report): string[] {
   const notes: string[] = [];
+  if (r.crashed.length) notes.push(`${plural(r.crashed.length, "job")} whose test runner crashed before it printed which test failed ("${cut(tidy(r.crashed[0].extracted!.lines[0]), 60)}")`);
   if (r.missing) notes.push(`${plural(r.missing, "log")} GitHub no longer has`);
   if (r.unread) notes.push(`${plural(r.unread, "log")} that couldn't be read (GitHub didn't send ${r.unread === 1 ? "it, or it was" : "them, or they were"} too big)`);
   return notes;
@@ -114,10 +116,20 @@ export const nothingRead = (r: Report) =>
     ? `Found ${plural(r.runsRead, "failed run")}, but no failed jobs could be read. GitHub may not have answered, so try again in a few minutes.`
     : "No failed runs found.";
 
+/** A pass that isn't counted as a sign of a flaky test, because the machine changed too. */
+export const otherImageNote = (g: Group) => `passed ${g.passedOtherImage}× on a different runner image`;
+
+/**
+ * The two signs a repeat can show, kept apart. The same error on an earlier commit helps with triage, but something
+ * broken fails on every commit too. Only failing and passing on the same code suggests it's flaky.
+ */
+export const signs = (g: Group) => ({ seenBefore: g.commits > 1, possiblyFlaky: g.kind === "flaky" });
+
 export function facts(g: Group, now: number): string[] {
   const out = [plural(g.commits, "commit"), plural(g.runs, "run")];
   if (g.passedOnRerun) out.push(`passed on re-run ${g.passedOnRerun}×`);
   if (g.passedSameCommit) out.push(`same commit passed ${g.passedSameCommit}×`);
+  if (g.passedOtherImage) out.push(otherImageNote(g));
   out.push(`last ${ago(g.lastSeen, now)}`);
   if (g.firstSeen !== g.lastSeen) out.push(`first ${ago(g.firstSeen, now)}`);
   return out;
@@ -145,13 +157,14 @@ export function text(r: Report, c: Colours = NO_COLOURS, width = 100, now = Date
   if (repeat.length) {
     out.push(c.bold("KEEPS COMING BACK"));
     repeat.slice(0, top).forEach((g, i) => {
-      const badge = g.kind === "flaky" ? c.purple("possibly flaky") : c.amber("seen before");
+      const s = signs(g);
+      const badges = [s.seenBefore ? c.amber("seen before") : "", s.possiblyFlaky ? c.purple("possibly flaky") : ""].filter(Boolean).join(c.dim(" + "));
       const jobs = [...new Set(g.failures.map((f) => f.jobName))];
       const [first, more] = wrap(tidy(g.lines[0]), w);
       out.push(` ${c.bold(String(i + 1).padStart(2))}  ${first}`);
       if (more) out.push(`     ${more}`);
       if (g.lines[1]) out.push(`     ${c.dim(cut(tidy(g.lines[1]), w))}`);
-      out.push(`     ${badge} ${c.dim("·")} ${facts(g, now).join(c.dim(" · "))}`);
+      out.push(`     ${badges} ${c.dim("·")} ${facts(g, now).join(c.dim(" · "))}`);
       // Actions pinned to a commit read better without the 40-character hash.
       const step = g.step?.replace(/@[0-9a-f]{40}\b/, "");
       const jobList = cut(jobs[0], 50) + (jobs.length > 1 ? ` +${plural(jobs.length - 1, "other job")}` : "");
@@ -193,7 +206,7 @@ export function markdown(r: Report, now = Date.now(), top = 10): string {
     out.push(`| | Error | Commits | Passed with no code change | Last seen |`, `|---|---|---|---|---|`);
     repeat.forEach((g, i) => {
       const latest = g.failures[g.failures.length - 1];
-      out.push(`| ${i + 1} | \`${esc(cut(tidy(g.lines[0]), 120))}\` | ${g.commits} | ${g.passedOnRerun + g.passedSameCommit || "–"} | [${ago(g.lastSeen, now)}](${latest.url}) |`);
+      out.push(`| ${i + 1} | \`${esc(cut(tidy(g.lines[0]), 120))}\` | ${g.commits} | ${[g.passedOnRerun + g.passedSameCommit || "", g.passedOtherImage ? `${g.passedOtherImage} on a different runner image` : ""].filter(Boolean).join(", ") || "–"} | [${ago(g.lastSeen, now)}](${latest.url}) |`);
     });
     out.push("");
   }
@@ -211,6 +224,7 @@ export function json(r: Report): string {
       })),
       silent: r.silent.map(({ extracted, ...f }) => f),
       knockOn: r.knockOn.map(({ extracted, ...f }) => f),
+      crashed: r.crashed.map(({ extracted, ...f }) => f),
     },
     null,
     2,

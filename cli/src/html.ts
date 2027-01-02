@@ -4,9 +4,9 @@
 // Everything that comes from a log is escaped and shown as text, never as HTML, because logs can
 // contain anything.
 
-import type { Failure, Group, Report } from "./check.ts";
+import { type Failure, type Group, type Report, passedSameCode } from "./check.ts";
 import { PLAYWRIGHT_TEST } from "./fingerprint.ts";
-import { ago, day, headline, logNotes, nothingRead, otherRuns, plural, rerunNote, scope, tidy } from "./render.ts";
+import { ago, day, headline, logNotes, nothingRead, otherImageNote, otherRuns, plural, rerunNote, scope, signs, tidy } from "./render.ts";
 import { VERSION } from "./version.ts";
 
 /** The file name the report is saved as, like afterred-vitejs-vite.html. */
@@ -28,12 +28,10 @@ const MARK = `<svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><circle c
 /** A repeat that failed this recently is "still failing". Older ones have gone quiet, and may be fixed. */
 export const LIVE_MS = 24 * 60 * 60 * 1000;
 
-const noChange = (f: Failure) => f.passedOnRerun || !!f.passedSameCommit;
-
 /** One failure per run, newest first. A run's re-run pass wins, since it says the most. */
 export function occurrences(g: Group): Failure[] {
   const runs = new Map<number, Failure>();
-  for (const f of g.failures) if (!runs.has(f.runId) || noChange(f)) runs.set(f.runId, f);
+  for (const f of g.failures) if (!runs.has(f.runId) || passedSameCode(f)) runs.set(f.runId, f);
   return [...runs.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
@@ -112,7 +110,7 @@ export function perDay(g: Group, from: number, to: number): { n: number; noChang
     const b = out[Math.min(count - 1, Math.floor((new Date(f.createdAt).getTime() - start.getTime()) / size))];
     if (!b) continue;
     b.n++;
-    if (noChange(f)) b.noChange = true;
+    if (passedSameCode(f)) b.noChange = true;
   }
   return out;
 }
@@ -150,7 +148,9 @@ function spark(g: Group, from: number, to: number): string {
 }
 
 const RESULT = (f: Failure) =>
-  f.passedOnRerun
+  f.otherImage
+    ? `<td class="fail">failed, passed on a different runner image</td>`
+    : f.passedOnRerun
     ? `<td class="nc">failed, passed on re-run</td>`
     : f.passedSameCommit
       ? `<td class="nc">failed, same commit passed</td>`
@@ -173,6 +173,9 @@ function item(r: Report, g: Group, from: number, to: number, now: number, shown:
   const facts = [plural(g.commits, "commit"), plural(g.runs, "failed run")];
   const nc = g.passedOnRerun + g.passedSameCommit;
   if (nc) facts.push(`${nc} passed with no code change`);
+  if (g.passedOtherImage) facts.push(otherImageNote(g));
+  const s = signs(g);
+  const badges = `${s.seenBefore ? `<span class="badge seen">seen before</span>` : ""}${s.possiblyFlaky ? `<span class="badge flaky">possibly flaky</span>` : ""}`;
   facts.push(`first ${ago(g.firstSeen, now)}`);
   const step = g.step?.replace(/@[0-9a-f]{40}\b/, "");
   const tags = [...signals(g, r).map(esc), ...(step && t.file ? [`<code>${esc(step)}</code>`] : []), `first on ${commitLink(r.repo, first.headSha)}`];
@@ -193,7 +196,7 @@ function item(r: Report, g: Group, from: number, to: number, now: number, shown:
         <p class="title"><span class="mark-sq"></span><span>${t.file ? `<code>${esc(t.file)}</code> › ` : ""}${esc(t.name)}</span></p>
         ${t.lines.length ? `<pre class="err">${esc(readable(t.lines))}</pre>` :`<p class="err-none">The log has no error line under this test. Open a job log to see more.</p>`}
         ${g.failures.every((f) => f.extracted?.source === "tail") ? `<p class="err-none">No line here looks like an error. These are the last lines the step printed, so check a job log before trusting this one.</p>` : ""}
-        <p class="facts">${facts.map(esc).join(`<span class="sep">·</span>`)}</p>
+        <p class="facts">${badges}${facts.map(esc).join(`<span class="sep">·</span>`)}</p>
         <p class="tags">${tags.map((x) => `<span>${x}</span>`).join("")}</p>
       </div>
       <div class="side">
@@ -244,7 +247,7 @@ export function html(r: Report, now = Date.now(), top = 10): string {
       <p class="claim-note">${esc(otherRuns(r))}</p>` : ""}
       ${r.runsWithError ? `<div class="bar" role="img" aria-label="${esc(`${split.flaky} possibly flaky, ${split.recurring} keep coming back, ${split.once} one commit only`)}">${bar(split.flaky, "nc")}${bar(split.recurring, "rc")}${bar(split.once, "on")}</div>
       <p class="legend"><span><i class="sq nc"></i>${split.flaky} possibly flaky</span><span><i class="sq rc"></i>${split.recurring} keep coming back</span><span><i class="sq on"></i>${split.once} one commit only</span>${live.length ? `<span class="right"><i class="dt"></i>${plural(live.length, "repeat")} failed in the last day</span>` : ""}</p>
-      <p class="explain">Runs are counted once, by the strongest sign: <b>possibly flaky</b> means the same job passed with no code change at least once (on a re-run, or in another run of the same commit); <b>keeps coming back</b> means the same error on more than one commit; <b>one commit only</b> is the most likely to be caused by that commit.</p>` : ""}
+      <p class="explain">Runs are counted once, by the strongest sign: <b>possibly flaky</b> means the same job passed with no code change at least once, and nothing shows it was on a different runner image; <b>keeps coming back</b> means the same error on more than one commit; <b>one commit only</b> is the most likely to be caused by that commit. Each error below is labelled with every sign it shows.</p>` : ""}
     </section>
 
     ${
@@ -302,8 +305,9 @@ const REPORT_CSS = `
 .item.flaky .mark-sq { background: var(--purple); }
 .item .err { margin: 8px 0 0 18px; padding: 6px 10px; border-left: 2px solid var(--fail); font: 12.5px/1.5 var(--mono); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 .err-none { margin: 8px 0 0 18px; font-size: 12.5px; color: var(--muted); }
-.item .facts { margin: 10px 0 0 18px; font-size: 12.5px; color: var(--text-2); }
+.item .facts { gap: 6px 4px; margin: 10px 0 0 18px; font-size: 12.5px; color: var(--text-2); }
 .item .facts .sep { margin: 0 6px; }
+.item .facts .badge { margin-right: 4px; white-space: nowrap; }
 .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0 18px; }
 .tags span { font: 11.5px var(--mono); color: var(--muted); padding: 1px 7px; border: 1px solid var(--line-2); border-radius: 4px; overflow-wrap: anywhere; }
 .tags code { color: var(--text-2); font-size: 11.5px; }

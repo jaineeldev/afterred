@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Failure } from "./check.ts";
-import { type Explained, type Finding, changeCount, depChanges, fromBaseNote, pullRequestChanges, runnerImage, runnerText, explain, explainText, factorLines, findingsFor, parseRunLink, summariseChanges, testedTarget, verdict } from "./explain.ts";
+import { type Explained, type Finding, changeCount, depChanges, fromBaseNote, pullRequestChanges, runnerText, explain, explainText, factorLines, findingsFor, parseRunLink, summariseChanges, testedTarget, verdict } from "./explain.ts";
+import { runnerImage } from "./runner.ts";
 import { GitHub, type Run } from "./github.ts";
 import { group, runsAround } from "./check.ts";
 import { NO_COLOURS } from "./render.ts";

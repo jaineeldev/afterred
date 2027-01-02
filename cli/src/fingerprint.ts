@@ -10,6 +10,8 @@ export type Extracted = {
   lines: string[];
   /** Where the lines came from: GitHub's own error annotations, error-looking lines, or the last lines of the step. */
   source: "annotation" | "pattern" | "tail" | "none";
+  /** The test runner crashed while printing its results, so the log never says which tests failed. The lines are the crash. */
+  crashed?: boolean;
 };
 
 const TIMESTAMP = /^﻿?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?/;
@@ -61,6 +63,16 @@ const looksLikeError = (line: string) => {
   const t = line.trim();
   return !NOISE.some((p) => p.test(t)) && ERROR_PATTERNS.some((p) => p.test(t));
 };
+
+/** A stack frame in a test runner's own reporter, like "❯ DotReporter.printTaskErrors node_modules/…/vitest/…". */
+const REPORTER_FRAME = /^\s*(?:❯|at)\s+(?:async\s+)?\w*Reporter\.\w+/;
+
+/**
+ * An error thrown by the test runner while it was printing the results. Vitest 5.1 does this on Node 20
+ * ("Map.groupBy is not a function") whenever any test fails, so different failures all end with the same error.
+ */
+const reporterCrash = (lines: string[], i: number) =>
+  /^\s*[A-Za-z]*Error:/.test(lines[i]) && lines.slice(i + 1, i + 4).some((l) => REPORTER_FRAME.test(l));
 
 /** Finds the step that failed and the lines that best describe why. */
 /** A test runner's line for a failed test, like "FAIL playground/hmr/__tests__/hmr.spec.ts > …" or "× src/a.test.ts > …". */
@@ -124,11 +136,16 @@ export function extract(raw: string): Extracted {
   const from = annotations.length ? stepStart[failedAt] : 0;
   const body = (i: number) => !inHeader[i] && !lines[i].startsWith("##[") && lines[i].trim() !== "";
   const matches: string[] = [];
+  let crash: string | null = null;
   for (let i = from; i < failedAt; i++) {
-    if (body(i) && looksLikeError(lines[i])) matches.push(lines[i].trim());
+    if (!body(i) || !looksLikeError(lines[i])) continue;
+    if (reporterCrash(lines, i)) crash ??= lines[i].trim();
+    else matches.push(lines[i].trim());
   }
   const found = unique(matches);
   const why = testFirst(found.filter((l) => !isVague(l)));
+  // Without a test's name, whatever else was printed can't be trusted to be why it failed.
+  if (crash && !why.some((l) => TEST_FAIL.test(l))) return { step: stepAt[failedAt], lines: [crash], source: "pattern", crashed: true };
   if (why.length) return { step: stepAt[failedAt], lines: why.slice(0, MAX_LINES), source: "pattern" };
   if (vagueAnnotation) return vagueAnnotation;
   if (found.length) return { step: stepAt[failedAt], lines: found.slice(0, MAX_LINES), source: "pattern" };
@@ -230,6 +247,7 @@ const STATUS_ROW = /^\|?\s*[^|]+\|\s*(?:success|failure|skipped|cancelled|neutra
 export const hasError = (e: Extracted | null): boolean =>
   !!e &&
   e.lines.length > 0 &&
+  !e.crashed &&
   !knockOn(e) &&
   !(e.source === "tail" && e.lines.every((l) => isVague(l) || STATUS_ROW.test(l.trim())));
 

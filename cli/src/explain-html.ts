@@ -39,7 +39,7 @@ function findingRow(f: Finding, i: number, now: number, earlier: boolean, repo: 
   const n = `<span class="num">${String(i + 1).padStart(2, "0")}</span>`;
   const open = `<a class="open" href="${href(f.url)}">Job log ↗</a>`;
   if (f.unreadable) {
-    const why = f.unreadable === "missing" ? "GitHub no longer has this log." : f.unreadable === "unread" ? "This log couldn't be read, because GitHub didn't send it. Try again in a few minutes." : f.unreadable === "knock-on" ? "A file from another job or workflow was missing (\"Artifact not found\"), so that job probably failed first." : "No error of its own. It usually failed because another job did.";
+    const why = f.unreadable === "missing" ? "GitHub no longer has this log." : f.unreadable === "unread" ? "This log couldn't be read, because GitHub didn't send it. Try again in a few minutes." : f.unreadable === "knock-on" ? "A file from another job or workflow was missing (\"Artifact not found\"), so that job probably failed first." : f.unreadable === "crashed" ? "The test runner crashed before it printed which test failed, so the real error isn't in this log." : "No error of its own. It usually failed because another job did.";
     return `
     <li class="row">${n}
       <div class="body">

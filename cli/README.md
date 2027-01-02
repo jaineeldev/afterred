@@ -93,13 +93,15 @@ Add `--html` to save it as a web page, like `afterred-owner-repo-run-123456789.h
 1. It asks GitHub for the repo's most recent failed runs, plus recent runs that only went green on a re-run.
 2. For each failed job (up to 3 per run), it downloads the log and finds the lines that describe the failure: GitHub's own error annotations first, then lines that look like errors, then the last lines of the step that failed.
 3. It strips out what changes from run to run, like times, ports, temporary folders, commit hashes and line numbers, and hashes the rest into a fingerprint.
-4. Failures with the same fingerprint are the same problem. If one has happened on more than one commit, it **keeps coming back**. If the same job ever passed with no code change (on a re-run, or in another run of the same workflow on the same commit), it's **possibly flaky**.
+4. Failures with the same fingerprint are the same problem. If one has happened on more than one commit, it **keeps coming back**. If the same job ever passed with no code change (on a re-run, or in another run of the same workflow on the same commit), it's **possibly flaky**. These are two separate signs, and an error can show both. Something that's simply broken fails on every commit too, so coming back is never enough to be called flaky.
+5. A pass only counts towards "possibly flaky" if nothing shows it was on a different runner image. GitHub may have updated the machine in between, and that could be why it passed. Those passes are still shown, with the reason.
+6. Sometimes the test runner itself crashes while printing its results, so the log never says which test failed. Vitest 5.1 does this on Node 20. Different failures would all look the same, so those jobs aren't matched, and the report says how many there were.
 
 It's a pattern, not proof, so it says so.
 
 ## Privacy
 
-Everything runs on your computer. Logs go straight from GitHub to you and nowhere else. To make the next check faster, it keeps only the extracted error lines, not whole logs, in your cache folder (`%LOCALAPPDATA%\afterred-check` on Windows, `~/Library/Caches/afterred-check` on macOS, `~/.cache/afterred-check` on Linux). Delete that folder whenever you like.
+Everything runs on your computer. Logs go straight from GitHub to you and nowhere else. To make the next check faster, it keeps only the extracted error lines and the runner image's name, not whole logs, in your cache folder (`%LOCALAPPDATA%\afterred-check` on Windows, `~/Library/Caches/afterred-check` on macOS, `~/.cache/afterred-check` on Linux). Delete that folder whenever you like.
 
 ## Working on it
 
