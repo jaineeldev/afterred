@@ -19,7 +19,8 @@ function openWindow(): void {
     backgroundColor: BACKGROUND,
     show: false,
     titleBarStyle: "hidden",
-    titleBarOverlay: { color: BACKGROUND, symbolColor: "#98A2B3", height: 40 },
+    // See-through, so the page draws the whole bar. One pixel short of it, to leave its bottom line showing.
+    titleBarOverlay: { color: "#00000000", symbolColor: "#98A2B3", height: 47 },
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   window.once("ready-to-show", () => window.show());

@@ -1,9 +1,20 @@
 :root {
   color-scheme: dark;
   --background: #0b0d10;
+  --bar: #0f1216;
+  --raised: #161a20;
+  --hover: #1b2028;
+  --line-soft: #1b2028;
+  --line-strong: #2e3640;
+  --line-hover: #5e6a7a;
   --text: #e7eaee;
+  --text-2: #c9cfd8;
   --muted: #98a2b3;
+  --dim: #7c8698;
   --red: #ef4444;
+  /* Seen before. Also the focus ring while setting up. */
+  --violet: #c4b5fd;
+  --bar-height: 48px;
 }
 
 * {
@@ -24,16 +35,30 @@ body {
 /* The strip you drag the window by. Its buttons are drawn by the operating system. */
 .title-bar {
   position: fixed;
+  z-index: 1;
   inset: 0 0 auto;
-  height: 40px;
+  height: var(--bar-height);
+  border-bottom: 1px solid transparent;
   -webkit-app-region: drag;
 }
 
-.opening {
-  position: relative;
-  display: grid;
-  place-items: center;
-  min-height: 100dvh;
+.open .title-bar {
+  background: var(--bar);
+  border-color: var(--line-soft);
+}
+
+/* The logo is 232 by 50. In the middle of the window while opening, then small and in the bar. */
+.brand {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 232px;
+  transform: translate(calc(50vw - 116px), calc(50dvh - 25px));
+  transform-origin: 0 0;
+}
+
+.open .brand {
+  transform: translate(16px, 14px) scale(0.4);
 }
 
 .logo {
@@ -47,13 +72,265 @@ body {
   opacity: 0;
 }
 
-/* Out of the way, so the logo doesn't move when the words appear. */
+/* Well clear of the logo, so the logo doesn't move when the words appear. */
 .task {
-  position: absolute;
+  position: fixed;
   inset-inline: 24px;
-  top: calc(50% + 44px);
+  top: calc(50dvh + 44px);
   color: var(--muted);
   text-align: center;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 50px;
+  padding: 0 26px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--raised);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.button svg {
+  flex-shrink: 0;
+}
+
+.button.primary {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--background);
+}
+
+.button:not(:disabled):active {
+  scale: 0.96;
+}
+
+.button:focus-visible {
+  outline: 2px solid var(--violet);
+  outline-offset: 3px;
+}
+
+@media (hover: hover) {
+  .button:hover {
+    border-color: var(--line-hover);
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .button.primary:hover {
+    border-color: #fff;
+    background: #fff;
+    color: var(--background);
+  }
+}
+
+/*
+ * Words on the left, the error echo on the right. One above the other in a narrow window. Sizes grow with the
+ * window between a smallest and a largest, so nothing jumps while it's being resized.
+ */
+.welcome {
+  position: fixed;
+  inset: var(--bar-height) 0 0;
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  gap: 5vw;
+  align-items: center;
+  padding: 24px round(6vw, 1px) 48px;
+  overflow-y: auto;
+  scrollbar-color: var(--line-strong) transparent;
+  scrollbar-width: thin;
+}
+
+.welcome h1 {
+  font-size: clamp(3rem, 0.225rem + 4.72vw, 5rem);
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  line-height: 1.1;
+}
+
+.welcome h1 span {
+  display: block;
+}
+
+.welcome .lede {
+  max-width: 17.5em;
+  margin-top: 1em;
+  color: var(--muted);
+  font-size: clamp(1.125rem, 0.43rem + 1.18vw, 1.625rem);
+  line-height: 1.4;
+}
+
+.welcome .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: clamp(1.75rem, 0.9rem + 1.7vw, 2.75rem);
+}
+
+.welcome .button {
+  height: clamp(2.875rem, 2.19rem + 1.18vw, 3.375rem);
+  padding-inline: clamp(1.25rem, 0.2rem + 1.8vw, 1.75rem);
+  font-size: clamp(0.9375rem, 0.76rem + 0.3vw, 1.0625rem);
+}
+
+.welcome .privacy {
+  margin-top: 1.5rem;
+  color: var(--muted);
+  font-size: 0.9375rem;
+}
+
+/*
+ * Errors, one after another. Every length is a share of the whole drawing, which is 764 by 400, so it
+ * keeps its shape at any size.
+ */
+.echo {
+  --unit: calc(100cqw / 764);
+  container-type: inline-size;
+  justify-self: end;
+  position: relative;
+  width: round(down, min(100%, 47vw, 56rem), 1px);
+  pointer-events: none;
+  user-select: none;
+}
+
+/*
+ * Whole pixels, so the edges stay sharp and nothing shifts as it stops. Even ones up and down, so it centres.
+ * The dot is grey, unless the error matches the latest.
+ */
+.echo-row {
+  --dot: var(--dim);
+  --dot-was: var(--dim);
+  --across: round(38 * var(--unit), 1px);
+  --tall: round(82 * var(--unit), 2px);
+  --gap: round(24 * var(--unit), 2px);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: calc(25 * var(--unit));
+  width: round(650 * var(--unit), 1px);
+  height: var(--tall);
+  margin-left: calc(var(--place) * var(--across));
+  padding-left: round(31 * var(--unit), 1px);
+  border: 1px solid var(--line-strong);
+  border-radius: calc(13 * var(--unit));
+  background: var(--hover);
+  color: var(--text-2);
+  font-family: "Geist Mono Variable", "Cascadia Mono", Consolas, monospace;
+  font-size: calc(28 * var(--unit));
+  line-height: 1;
+  white-space: nowrap;
+  opacity: var(--rest);
+  /* Text is drawn a little differently while it moves. This keeps it the same when it stops. */
+  will-change: translate, opacity;
+}
+
+.echo-rows {
+  position: relative;
+}
+
+.echo-row + .echo-row:not(.oldest) {
+  margin-top: var(--gap);
+}
+
+.echo-text {
+  display: grid;
+}
+
+.echo-text > span {
+  grid-area: 1 / 1;
+}
+
+.was-red {
+  color: var(--red);
+  opacity: 0;
+}
+
+.echo-dot {
+  position: relative;
+  flex-shrink: 0;
+  width: round(27 * var(--unit), 1px);
+  height: round(27 * var(--unit), 1px);
+  border-radius: 50%;
+  background: var(--dot);
+}
+
+/* The colour it was, which fades out. */
+.echo-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--dot-was);
+  opacity: 0;
+}
+
+.match {
+  --dot: var(--violet);
+}
+
+.was-match {
+  --dot-was: var(--violet);
+}
+
+/* The one that was oldest, on its way out. */
+.gone {
+  --place: 0;
+  --rest: 0.35;
+  position: absolute;
+  inset: 0 auto auto 0;
+  opacity: 0;
+}
+
+.oldest {
+  --place: 0;
+  --rest: 0.35;
+}
+
+.older {
+  --place: 1;
+  --rest: 0.65;
+}
+
+.recent {
+  --place: 2;
+  --rest: 0.88;
+}
+
+.latest {
+  --place: 3;
+  --rest: 1;
+  --dot: var(--red);
+  color: var(--red);
+}
+
+@media (max-width: 940px) {
+  .welcome {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: safe center;
+    gap: clamp(28px, 7vh, 56px);
+    padding-bottom: 32px;
+  }
+
+  /* As big as fits under the words, so nobody has to scroll to see the red one. */
+  .echo {
+    justify-self: start;
+    width: min(100%, (100dvh - 29rem) * 764 / 400);
+  }
+}
+
+/* No room for both, as with large text in a small window. The words matter more. */
+@media (max-width: 940px) and (max-height: 640px) {
+  .echo {
+    display: none;
+  }
 }
 
 /*
@@ -106,6 +383,136 @@ body {
   .task span {
     animation: appear 200ms ease-out backwards;
   }
+
+  /* Up into the bar. Only on the way there: going back to the middle is instant, and so is resizing. */
+  .open .brand {
+    animation: dock 620ms cubic-bezier(0.4, 0, 0.1, 1) backwards;
+  }
+
+  .open .title-bar {
+    animation: bar 300ms ease-out 260ms backwards;
+  }
+
+  /* Then the words, a line at a time, each overlapping the last. */
+  .welcome h1 span,
+  .welcome-words > :not(h1) {
+    animation: rise 600ms cubic-bezier(0.16, 1, 0.3, 1) calc(180ms + var(--line, 0) * 70ms) backwards;
+  }
+
+  .welcome h1 span + span {
+    --line: 1;
+  }
+
+  .welcome .lede {
+    --line: 2;
+  }
+
+  .welcome .actions {
+    --line: 3;
+  }
+
+  .welcome .privacy {
+    --line: 4;
+  }
+
+  /*
+   * Each error slides out from the one before it, arrives bright, then fades back as the next one comes. The
+   * red one waits a beat longer and stays bright.
+   */
+  .echo-rows:not(.again) .echo-row {
+    --start: calc(200ms + var(--place) * 110ms);
+    animation:
+      slide 520ms cubic-bezier(0.16, 1, 0.3, 1) var(--start) backwards,
+      fade-back 520ms ease-in-out var(--start) backwards;
+  }
+
+  .echo-rows:not(.again) .latest {
+    --start: 580ms;
+    animation-name: slide, appear;
+    animation-duration: 520ms, 260ms;
+    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1), ease-out;
+  }
+
+  /*
+   * Then another one is written. Every row steps back a place, which uncovers an empty row that was behind the
+   * red one. Its dot lands, then the error is typed like a line in a log. Colours change by fading one copy
+   * over another: changing the colour itself redraws the row every frame, and it stutters.
+   */
+  .again {
+    --move: 560ms;
+    --ease: cubic-bezier(0.6, 0, 0.1, 1);
+  }
+
+  .again .echo-row {
+    animation:
+      step-back var(--move) var(--ease) backwards,
+      dim var(--move) var(--ease) backwards;
+  }
+
+  /* Solid until it's clear of the new row, or that one shows through. */
+  .again .recent {
+    --was: 1;
+    --dot-was: var(--red);
+    z-index: 1;
+    animation:
+      step-back var(--move) var(--ease) backwards,
+      dim 260ms ease-out 420ms backwards;
+  }
+
+  .again .oldest {
+    --was: 0.65;
+  }
+
+  .again .older {
+    --was: 0.88;
+  }
+
+  .again .gone {
+    animation: leave 260ms ease-out;
+  }
+
+  .again .latest {
+    animation: none;
+  }
+
+  .again .latest .echo-dot {
+    animation: land 260ms cubic-bezier(0.16, 1, 0.3, 1) 420ms backwards;
+  }
+
+  .again .latest .echo-text {
+    animation: write calc(var(--letters) * 20ms) steps(var(--letters)) 560ms backwards;
+  }
+
+  /* :where() keeps this weaker than the rules for single rows below. */
+  .again :where(.match:not(.was-match), .was-match:not(.match)) .echo-dot::after {
+    animation: fade-out 320ms ease-out var(--move) backwards;
+  }
+
+  .again .recent .echo-dot::after,
+  .again .was-red {
+    animation: fade-out 390ms ease-in-out 60ms backwards;
+  }
+
+  .again .recent .echo-text > :first-child {
+    animation: appear 390ms ease-in-out 60ms backwards;
+  }
+
+  .again .latest .echo-dot::after {
+    animation: none;
+  }
+
+  .again .gone .echo-dot::after {
+    animation: none;
+    opacity: 1;
+  }
+
+  .button {
+    transition:
+      scale 150ms ease-out,
+      background-color 120ms ease-out,
+      border-color 120ms ease-out,
+      color 120ms ease-out;
+  }
 }
 
 @keyframes uncover {
@@ -129,6 +536,77 @@ body {
   from {
     opacity: 0;
     translate: -14px 0;
+  }
+}
+
+@keyframes dock {
+  from {
+    transform: translate(calc(50vw - 116px), calc(50dvh - 25px));
+  }
+}
+
+@keyframes bar {
+  from {
+    background: transparent;
+    border-color: transparent;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    translate: 0 12px;
+  }
+}
+
+/* About a third of the way back to the row before. From a whole pixel, or the text stays soft after it stops. */
+@keyframes slide {
+  from {
+    translate: round(-13 * var(--unit), 1px) round(-35 * var(--unit), 1px);
+  }
+}
+
+@keyframes fade-back {
+  from {
+    opacity: 0;
+  }
+  45% {
+    opacity: 0.95;
+  }
+}
+
+/* From the place of the row after it. */
+@keyframes step-back {
+  from {
+    translate: var(--across) calc(var(--tall) + var(--gap));
+  }
+}
+
+@keyframes dim {
+  from {
+    opacity: var(--was);
+  }
+}
+
+@keyframes fade-out {
+  from {
+    opacity: 1;
+  }
+}
+
+@keyframes leave {
+  from {
+    opacity: var(--rest);
+  }
+}
+
+/* A letter at a time. */
+@keyframes write {
+  from {
+    clip-path: inset(-20% 100% -20% 0);
+  }
+  to {
+    clip-path: inset(-20% 0 -20% 0);
   }
 }
 

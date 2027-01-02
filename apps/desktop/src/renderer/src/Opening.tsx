@@ -1,14 +1,10 @@
 import { useEffect, useState } from "react";
-import { Logo } from "./Logo.tsx";
 
 /** Most starts are quicker than this, and a message that flashes past only makes them feel slower. */
 const SLOW_AFTER = 1000;
 
-/**
- * What you see while AfterRed opens. `task` is what it's really doing right now, in plain words, or null
- * when there's nothing to wait for. It never holds the app back to finish the animation.
- */
-export function Opening({ task }: { task: string | null }) {
+/** True once `task` has kept someone waiting long enough to be worth mentioning. */
+export function useSlow(task: string | null): boolean {
   const busy = task !== null;
   const [slow, setSlow] = useState(false);
   useEffect(() => {
@@ -19,14 +15,15 @@ export function Opening({ task }: { task: string | null }) {
       setSlow(false);
     };
   }, [busy]);
+  return slow;
+}
 
+/** The line under the logo while AfterRed opens: what it's really doing right now, in plain words. */
+export function Opening({ task }: { task: string | null }) {
   return (
-    <main className="opening">
-      <h1>
-        <Logo waiting={slow} />
-      </h1>
+    <main>
       <p className="task" role="status">
-        {slow && <span>{task}</span>}
+        {task && <span>{task}</span>}
       </p>
     </main>
   );
